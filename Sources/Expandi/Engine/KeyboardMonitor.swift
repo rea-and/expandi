@@ -11,19 +11,45 @@ public struct SnippetMatch: Sendable {
     public let keepDelimiter: Bool
     /// The delimiter typed after the abbreviation, to re-insert after the expansion when it is kept.
     /// It has already reached the app by the time Expandi deletes the abbreviation, so it is deleted too.
-    public var delimiterToReinsert: String? = nil
+    public var delimiterToReinsert: String? { keepDelimiter ? typedDelimiter : nil }
+    /// The delimiter that triggered a delimiter-mode snippet (nil for immediate snippets).
+    public let typedDelimiter: String?
     
-    public init(snippet: Snippet, typedAbbreviation: String, backspaceCount: Int, keepDelimiter: Bool, delimiterToReinsert: String? = nil) {
+    /// Everything the expansion replaced: abbreviation plus delimiter. Typed back on undo.
+    public var typedText: String { typedAbbreviation + (typedDelimiter ?? "") }
+    
+    public init(snippet: Snippet, typedAbbreviation: String, backspaceCount: Int, keepDelimiter: Bool, typedDelimiter: String? = nil) {
         self.snippet = snippet
         self.typedAbbreviation = typedAbbreviation
         self.backspaceCount = backspaceCount
         self.keepDelimiter = keepDelimiter
-        self.delimiterToReinsert = delimiterToReinsert
+        self.typedDelimiter = typedDelimiter
     }
 }
 
 public protocol KeyboardMonitorDelegate: AnyObject, Sendable {
     func keyboardMonitorDidMatchSnippet(_ match: SnippetMatch)
+    func keyboardMonitorDidRequestUndo(_ undo: PendingUndo)
+}
+
+/// The last expansion, which a Backspace pressed right after it turns back into the typed text.
+public struct PendingUndo: Sendable, Equatable {
+    /// Characters the expansion put into the document (deleted on undo).
+    public let insertedLength: Int
+    /// What the user had typed before the expansion (abbreviation plus delimiter), typed back on undo.
+    public let originalText: String
+    public let expiresAt: Date
+    
+    public init(insertedLength: Int, originalText: String, expiresAt: Date) {
+        self.insertedLength = insertedLength
+        self.originalText = originalText
+        self.expiresAt = expiresAt
+    }
+    
+    /// Backspace with no modifiers, before expiry, undoes. Any other key just cancels the chance.
+    public func isUndoTrigger(keyCode: Int64, hasModifiers: Bool, now: Date = Date()) -> Bool {
+        keyCode == 51 && !hasModifiers && now < expiresAt
+    }
 }
 
 public final class KeyboardMonitor: @unchecked Sendable {
@@ -60,6 +86,28 @@ public final class KeyboardMonitor: @unchecked Sendable {
     /// Keys that move the caret or abandon input, after which typed text no longer ends at the caret:
     /// Escape, arrows, Home, End, Page Up/Down, forward delete.
     public static let caretMovingKeyCodes: Set<Int> = [53, 123, 124, 125, 126, 115, 119, 116, 121, 117]
+    
+    // MARK: - Undo
+    
+    private var pendingUndo: PendingUndo?
+    
+    /// Called after an expansion finished typing. The next user key decides: Backspace undoes it.
+    public func armUndo(_ undo: PendingUndo) {
+        cacheLock.lock(); pendingUndo = undo; cacheLock.unlock()
+    }
+    
+    public func disarmUndo() {
+        cacheLock.lock(); pendingUndo = nil; cacheLock.unlock()
+    }
+    
+    /// Returns the undo to perform if this key event triggers one. Any user key or click disarms it.
+    private func takeUndo(keyCode: Int64, flags: CGEventFlags) -> PendingUndo? {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        guard let undo = pendingUndo else { return nil }
+        pendingUndo = nil
+        let hasModifiers = !flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
+        return undo.isUndoTrigger(keyCode: keyCode, hasModifiers: hasModifiers) ? undo : nil
+    }
     
     // MARK: - Snapshot Sync
     
@@ -253,6 +301,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
         }
         
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            disarmUndo()
             clearBuffer()
             return Unmanaged.passRetained(event)
         }
@@ -268,6 +317,13 @@ public final class KeyboardMonitor: @unchecked Sendable {
         
         let flags = event.flags
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        
+        // Backspace right after an expansion: swallow it and restore what was typed instead.
+        if let undo = takeUndo(keyCode: keyCode, flags: flags) {
+            clearBuffer()
+            delegate?.keyboardMonitorDidRequestUndo(undo)
+            return nil
+        }
         
         // If Cmd or Ctrl is held down, clear buffer (shortcuts like Cmd+C, Cmd+V shouldn't trigger snippets)
         if flags.contains(.maskCommand) || flags.contains(.maskControl) {
@@ -360,6 +416,8 @@ public final class KeyboardMonitor: @unchecked Sendable {
     }
     
     private func processNSEvent(_ event: NSEvent) {
+        // This path can't swallow keys, so Backspace-to-undo is unavailable here.
+        disarmUndo()
         if let cg = event.cgEvent, TextInjector.isSynthetic(cg) { return }
         if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) {
             clearBuffer()

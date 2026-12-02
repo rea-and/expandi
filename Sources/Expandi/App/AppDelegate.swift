@@ -682,7 +682,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         fillInValues: [String: String] = [:],
         typedTrigger: String?,
         backspaceCount: Int,
-        trailingText: String? = nil
+        trailingText: String? = nil,
+        typedText: String? = nil
     ) {
         evaluateOffMain(snippet, fillInValues: fillInValues, typedTrigger: typedTrigger) { [weak self] result in
             let settings = SnippetStore.shared.settings
@@ -717,6 +718,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 clipboardRestoreDelayMs: settings.clipboardRestoreDelayMs
             ) {
                 Task { @MainActor in
+                    // Offer Backspace-to-undo only when the caret is still at the end of the expansion.
+                    if let typedText, !typedText.isEmpty, settings.backspaceUndoesExpansion,
+                       result.cursorOffsetFromEnd == nil, result.keyPresses.isEmpty {
+                        KeyboardMonitor.shared.armUndo(PendingUndo(
+                            insertedLength: expandedLength,
+                            originalText: typedText,
+                            expiresAt: Date().addingTimeInterval(30)
+                        ))
+                    }
                     SnippetStore.shared.recordSnippetUsage(
                         snippetId: snippet.id,
                         abbreviationLength: backspaceCount,
@@ -729,6 +739,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     
     // MARK: - KeyboardMonitorDelegate
+    
+    public nonisolated func keyboardMonitorDidRequestUndo(_ undo: PendingUndo) {
+        Task { @MainActor in
+            TextInjector.shared.inject(
+                text: undo.originalText,
+                backspaceCount: undo.insertedLength,
+                delayMs: SnippetStore.shared.settings.expansionDelayMs,
+                clipboardRestoreDelayMs: SnippetStore.shared.settings.clipboardRestoreDelayMs
+            )
+        }
+    }
     
     public nonisolated func keyboardMonitorDidMatchSnippet(_ match: SnippetMatch) {
         Task { @MainActor in
@@ -746,7 +767,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         
         expand(snippet, typedTrigger: match.typedAbbreviation, backspaceCount: match.backspaceCount,
-               trailingText: match.delimiterToReinsert)
+               trailingText: match.delimiterToReinsert, typedText: match.typedText)
     }
     
     // MARK: - Quick Search HUD
@@ -841,7 +862,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                         fillInValues: fillInValues,
                         typedTrigger: match.typedAbbreviation,
                         backspaceCount: match.backspaceCount,
-                        trailingText: match.delimiterToReinsert
+                        trailingText: match.delimiterToReinsert,
+                        typedText: match.typedText
                     )
                 }
             },

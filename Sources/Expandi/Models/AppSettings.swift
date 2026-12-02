@@ -43,6 +43,8 @@ public struct AppSettings: Codable, Sendable {
     /// How long to wait before putting the user's clipboard back after pasting an expansion.
     /// Slow apps (Electron, remote desktops) may need more time to read the pasted text.
     public var clipboardRestoreDelayMs: Int
+    /// Backspace pressed right after an expansion turns it back into the typed abbreviation.
+    public var backspaceUndoesExpansion: Bool
     public var quickSearchHotkey: String
     public var showMenuBarIcon: Bool
     public var showDockIcon: Bool
@@ -61,6 +63,7 @@ public struct AppSettings: Codable, Sendable {
         soundName: String = "Tink",
         expansionDelayMs: Int = 10,
         clipboardRestoreDelayMs: Int = 600,
+        backspaceUndoesExpansion: Bool = true,
         quickSearchHotkey: String = "Option+Space",
         showMenuBarIcon: Bool = true,
         showDockIcon: Bool = true,
@@ -78,6 +81,7 @@ public struct AppSettings: Codable, Sendable {
         self.soundName = soundName
         self.expansionDelayMs = expansionDelayMs
         self.clipboardRestoreDelayMs = clipboardRestoreDelayMs
+        self.backspaceUndoesExpansion = backspaceUndoesExpansion
         self.quickSearchHotkey = quickSearchHotkey
         self.showMenuBarIcon = showMenuBarIcon
         self.showDockIcon = showDockIcon
@@ -98,6 +102,7 @@ public struct AppSettings: Codable, Sendable {
         self.soundName = try container.decodeIfPresent(String.self, forKey: .soundName) ?? "Tink"
         self.expansionDelayMs = try container.decodeIfPresent(Int.self, forKey: .expansionDelayMs) ?? 10
         self.clipboardRestoreDelayMs = try container.decodeIfPresent(Int.self, forKey: .clipboardRestoreDelayMs) ?? 600
+        self.backspaceUndoesExpansion = try container.decodeIfPresent(Bool.self, forKey: .backspaceUndoesExpansion) ?? true
         self.quickSearchHotkey = try container.decodeIfPresent(String.self, forKey: .quickSearchHotkey) ?? "Option+Space"
         self.showMenuBarIcon = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
         self.showDockIcon = try container.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? true
