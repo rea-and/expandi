@@ -51,3 +51,12 @@ final class AbbreviationConflictTests: XCTestCase {
         XCTAssertEqual(copy.abbreviation, "")
     }
 }
+
+final class AbbreviationConflictWordStartTests: XCTestCase {
+    func testMidWordSuffixIsNotAConflictWithWordStart() {
+        let ig = Snippet(title: "ig", abbreviation: "ig", content: "", groupId: UUID())
+        let sign = Snippet(title: "sign", abbreviation: "sign", content: "", groupId: UUID())
+        XCTAssertEqual(AbbreviationConflicts.issues(for: sign, among: [ig, sign], groups: []), [.shadowed(by: ig)])
+        XCTAssertEqual(AbbreviationConflicts.issues(for: sign, among: [ig, sign], groups: [], requireWordStart: true), [])
+    }
+}

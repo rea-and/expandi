@@ -323,6 +323,16 @@ public struct SettingsView: View {
             ))
             .font(.system(size: 12))
             
+            Toggle("Only expand abbreviations at the start of a word", isOn: Binding(
+                get: { store.settings.requireWordStart },
+                set: {
+                    store.settings.requireWordStart = $0
+                    store.saveSettings()
+                }
+            ))
+            .font(.system(size: 12))
+            .help("When on, “btw” won't expand inside “abtw”.")
+            
             Text("Default Behavior for New Snippets")
                 .font(.system(size: 13, weight: .semibold))
             

@@ -112,3 +112,20 @@ final class UndoTests: XCTestCase {
         XCTAssertNil(hit?.delimiterToReinsert)
     }
 }
+
+final class WordStartTests: XCTestCase {
+    func testWordStartOption() {
+        let g = SnippetGroup(name: "G", prefix: "")
+        let s = Snippet(title: "btw", abbreviation: "btw", content: "", groupId: g.id)
+        var settings = AppSettings()
+        XCTAssertNotNil(SnippetMatcher(snippets: [s], groups: [g], settings: settings)
+            .match(buffer: "abtw", lastTyped: "w", frontmostApp: nil), "Off by default")
+
+        settings.requireWordStart = true
+        let m = SnippetMatcher(snippets: [s], groups: [g], settings: settings)
+        XCTAssertNil(m.match(buffer: "abtw", lastTyped: "w", frontmostApp: nil))
+        XCTAssertNotNil(m.match(buffer: "so btw", lastTyped: "w", frontmostApp: nil))
+        XCTAssertNotNil(m.match(buffer: "(btw", lastTyped: "w", frontmostApp: nil))
+        XCTAssertNotNil(m.match(buffer: "btw", lastTyped: "w", frontmostApp: nil))
+    }
+}

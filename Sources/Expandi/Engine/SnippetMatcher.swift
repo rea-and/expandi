@@ -14,6 +14,7 @@ public struct SnippetMatcher: Sendable {
     private let delimiterIndex: [String: [Entry]]
     private let delimiters: Set<String>
     public let isEnabled: Bool
+    private let requireWordStart: Bool
     public let excludedApps: Set<String>
 
     public init(snippets: [Snippet] = [], groups: [SnippetGroup] = [], settings: AppSettings = AppSettings()) {
@@ -41,6 +42,7 @@ public struct SnippetMatcher: Sendable {
         self.delimiterIndex = delimited.mapValues(longestFirst)
         self.delimiters = Set(settings.delimiters)
         self.isEnabled = settings.isExpansionEnabled
+        self.requireWordStart = settings.requireWordStart
         self.excludedApps = Set(settings.excludedAppBundleIds)
     }
 
@@ -60,7 +62,8 @@ public struct SnippetMatcher: Sendable {
         if let last = buffer.last {
             for entry in immediateIndex[last.lowercased()] ?? [] {
                 guard allowed(entry, in: frontmostApp),
-                      let matched = Self.suffixMatch(entry, in: buffer) else { continue }
+                      let matched = Self.suffixMatch(entry, in: buffer),
+                      startsWord(matched, in: buffer) else { continue }
                 return SnippetMatch(snippet: entry.snippet, typedAbbreviation: matched,
                                     backspaceCount: matched.count, keepDelimiter: false)
             }
@@ -73,6 +76,7 @@ public struct SnippetMatcher: Sendable {
                 for entry in delimiterIndex[last.lowercased()] ?? [] {
                     guard allowed(entry, in: frontmostApp),
                           let matched = Self.suffixMatch(entry, in: beforeDelimiter),
+                          startsWord(matched, in: beforeDelimiter),
                           case .afterDelimiter(let keep) = entry.snippet.delimiterMode else { continue }
                     // The delimiter is already in the document, so it is always deleted with the
                     // abbreviation and typed again after the expansion when it should be kept.
@@ -86,6 +90,15 @@ public struct SnippetMatcher: Sendable {
         return nil
     }
 
+    /// With "word start" on, the character before the abbreviation must be a space, punctuation,
+    /// or nothing (the buffer resets on clicks and app switches, so its start counts as a boundary).
+    private func startsWord(_ matched: String, in buffer: String) -> Bool {
+        guard requireWordStart else { return true }
+        let before = buffer.dropLast(matched.count)
+        guard let previous = before.last else { return true }
+        return !(previous.isLetter || previous.isNumber)
+    }
+    
     private func allowed(_ entry: Entry, in app: String?) -> Bool {
         guard let app else { return true }
         return !entry.excludedApps.contains(app)
