@@ -52,3 +52,11 @@ final class SnippetStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.snippets.map(\.abbreviation), [";keep"])
     }
 }
+
+final class SettingsDefaultsTests: XCTestCase {
+    func testLaunchAtLoginIsOptIn() throws {
+        XCTAssertFalse(AppSettings().launchAtLogin)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertFalse(decoded.launchAtLogin)
+    }
+}

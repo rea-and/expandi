@@ -60,7 +60,7 @@ public struct AppSettings: Codable, Sendable {
         quickSearchHotkey: String = "Option+Space",
         showMenuBarIcon: Bool = true,
         showDockIcon: Bool = true,
-        launchAtLogin: Bool = true,
+        launchAtLogin: Bool = false,
         hideFromDockWhenClosed: Bool = true,
         excludedAppBundleIds: [String] = AppSettings.defaultExcludedAppBundleIds,
         defaultDelimiterMode: String = "immediate",
@@ -95,7 +95,7 @@ public struct AppSettings: Codable, Sendable {
         self.quickSearchHotkey = try container.decodeIfPresent(String.self, forKey: .quickSearchHotkey) ?? "Option+Space"
         self.showMenuBarIcon = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
         self.showDockIcon = try container.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? true
-        self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? true
+        self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         self.hideFromDockWhenClosed = try container.decodeIfPresent(Bool.self, forKey: .hideFromDockWhenClosed) ?? true
         self.excludedAppBundleIds = try container.decodeIfPresent([String].self, forKey: .excludedAppBundleIds) ?? AppSettings.defaultExcludedAppBundleIds
         self.defaultDelimiterMode = try container.decodeIfPresent(String.self, forKey: .defaultDelimiterMode) ?? "immediate"

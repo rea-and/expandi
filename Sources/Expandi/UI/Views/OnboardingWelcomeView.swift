@@ -5,6 +5,7 @@ public struct OnboardingWelcomeView: View {
     let onChooseEmpty: () -> Void
     
     @State private var hoveredCard: Int? = nil
+    @ObservedObject private var store = SnippetStore.shared
     
     public init(
         onChooseStarterPack: @escaping () -> Void,
@@ -154,6 +155,17 @@ public struct OnboardingWelcomeView: View {
             }
             .frame(height: 200)
             
+            Toggle("Open Expandi automatically when I log in", isOn: Binding(
+                get: { store.settings.launchAtLogin },
+                set: { newValue in
+                    store.settings.launchAtLogin = newValue
+                    store.saveSettings()
+                    LaunchAtLoginManager.shared.setEnabled(newValue)
+                }
+            ))
+            .toggleStyle(.checkbox)
+            .font(.system(size: 12))
+            
             // Footer Info
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
@@ -165,6 +177,6 @@ public struct OnboardingWelcomeView: View {
             .padding(.bottom, 6)
         }
         .padding(28)
-        .frame(width: 580, height: 440)
+        .frame(width: 580, height: 470)
     }
 }
