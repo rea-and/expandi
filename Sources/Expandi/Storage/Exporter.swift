@@ -41,7 +41,11 @@ public final class Exporter: Sendable {
         for snippet in activeSnippets {
             let groupName = groupMap[snippet.groupId] ?? "Default"
             let tags = snippet.tags.joined(separator: ";")
-            let delimMode = snippet.delimiterMode.isImmediate ? "immediate" : "delimiter"
+            let delimMode: String
+            switch snippet.delimiterMode {
+            case .immediate: delimMode = "immediate"
+            case .afterDelimiter(let keep): delimMode = keep ? "delimiter" : "delimiter-discard"
+            }
             
             let row = [
                 escapeCSV(snippet.abbreviation),
@@ -61,8 +65,15 @@ public final class Exporter: Sendable {
         return csv
     }
     
+    /// Characters that make spreadsheet apps treat a cell as a formula.
+    static let formulaTriggers: Set<Character> = ["=", "+", "-", "@", "\t", "\r"]
+    
     private func escapeCSV(_ value: String) -> String {
         var escaped = value
+        // Neutralise formulas when the file is opened in Excel/Numbers; the importer strips this quote again.
+        if let first = escaped.first, Self.formulaTriggers.contains(first) {
+            escaped = "'" + escaped
+        }
         if escaped.contains("\"") || escaped.contains(",") || escaped.contains("\n") || escaped.contains("\r") {
             escaped = escaped.replacingOccurrences(of: "\"", with: "\"\"")
             return "\"\(escaped)\""

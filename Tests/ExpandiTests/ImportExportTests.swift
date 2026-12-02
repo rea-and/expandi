@@ -73,3 +73,24 @@ final class ImportReviewTests: XCTestCase {
         XCTAssertEqual(reverted.first?.content, "hi")
     }
 }
+
+final class CSVSafetyTests: XCTestCase {
+    func testFormulaCellsAreGuardedAndRoundTrip() {
+        let g = SnippetGroup(name: "G", prefix: ";")
+        let formula = Snippet(title: "=HYPERLINK(\"x\")", abbreviation: ";f", content: "=1+1", groupId: g.id)
+        let sig = Snippet(title: "Sig", abbreviation: ";sig", content: "-- \nAndrea", groupId: g.id,
+                          delimiterMode: .afterDelimiter(keepDelimiter: false))
+        let csv = Exporter.shared.exportCSV(groups: [g], snippets: [formula, sig])
+        XCTAssertFalse(csv.contains(",=1+1"))
+        XCTAssertTrue(csv.contains("'=1+1"))
+
+        var groups: [SnippetGroup] = []
+        var snippets: [Snippet] = []
+        _ = Importer.shared.importCSV(csvString: csv, into: &groups, existingSnippets: &snippets, resolutionMode: .overwrite)
+        XCTAssertEqual(snippets.first { $0.abbreviation == ";f" }?.content, "=1+1")
+        XCTAssertEqual(snippets.first { $0.abbreviation == ";f" }?.title, "=HYPERLINK(\"x\")")
+        let importedSig = snippets.first { $0.abbreviation == ";sig" }
+        XCTAssertEqual(importedSig?.content, "-- \nAndrea")
+        XCTAssertEqual(importedSig?.delimiterMode, .afterDelimiter(keepDelimiter: false))
+    }
+}

@@ -23,6 +23,13 @@ public final class Importer: Sendable {
     
     public init() {}
     
+    /// Undoes the leading quote the exporter adds in front of formula-like cells.
+    static func removeFormulaGuard(_ value: String) -> String {
+        guard value.hasPrefix("'"), let second = value.dropFirst().first,
+              Exporter.formulaTriggers.contains(second) else { return value }
+        return String(value.dropFirst())
+    }
+    
     // MARK: - Executable Content Review
     
     /// Snippets that an import added or changed and that run code when expanded.
@@ -275,7 +282,8 @@ public final class Importer: Sendable {
         var snippetsAdded = 0
         var skipped = 0
         
-        for row in rows.dropFirst() {
+        for rawRow in rows.dropFirst() {
+            let row = rawRow.map(Importer.removeFormulaGuard)
             guard row.count > max(abbrIdx, titleIdx, contentIdx) else { continue }
             let abbr = row[abbrIdx].trimmingCharacters(in: .whitespaces)
             let title = row[titleIdx].trimmingCharacters(in: .whitespaces)
@@ -307,8 +315,9 @@ public final class Importer: Sendable {
             
             var delimMode: DelimiterMode = .immediate
             if let dIdx = delimIdx, row.count > dIdx {
-                if row[dIdx].lowercased().contains("delim") {
-                    delimMode = .afterDelimiter(keepDelimiter: true)
+                let value = row[dIdx].lowercased()
+                if value.contains("delim") {
+                    delimMode = .afterDelimiter(keepDelimiter: !value.contains("discard"))
                 }
             }
             
