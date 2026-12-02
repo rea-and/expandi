@@ -677,7 +677,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     
     /// Evaluates the snippet off the main thread, then types the result and records usage.
-    private func expand(_ snippet: Snippet, fillInValues: [String: String] = [:], typedTrigger: String?, backspaceCount: Int) {
+    private func expand(
+        _ snippet: Snippet,
+        fillInValues: [String: String] = [:],
+        typedTrigger: String?,
+        backspaceCount: Int,
+        trailingText: String? = nil
+    ) {
         evaluateOffMain(snippet, fillInValues: fillInValues, typedTrigger: typedTrigger) { [weak self] result in
             let settings = SnippetStore.shared.settings
             if settings.playSoundOnExpansion {
@@ -694,6 +700,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                     // Count the cursor offset in rendered characters, not Markdown source characters
                     cursorOffset = RichText.render(markdown: String(result.text.suffix(offset))).plain.count
                 }
+            }
+            if let trailing = trailingText {
+                // Re-type the kept delimiter after the expansion; the cursor offset counts from the end.
+                text += trailing
+                if let offset = cursorOffset { cursorOffset = offset + trailing.count }
             }
             let expandedLength = text.count
             TextInjector.shared.inject(
@@ -734,7 +745,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             return
         }
         
-        expand(snippet, typedTrigger: match.typedAbbreviation, backspaceCount: match.backspaceCount)
+        expand(snippet, typedTrigger: match.typedAbbreviation, backspaceCount: match.backspaceCount,
+               trailingText: match.delimiterToReinsert)
     }
     
     // MARK: - Quick Search HUD
@@ -828,7 +840,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                         snippet,
                         fillInValues: fillInValues,
                         typedTrigger: match.typedAbbreviation,
-                        backspaceCount: match.backspaceCount
+                        backspaceCount: match.backspaceCount,
+                        trailingText: match.delimiterToReinsert
                     )
                 }
             },

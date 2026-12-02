@@ -37,8 +37,12 @@ final class SnippetMatcherTests: XCTestCase {
         let drop = Snippet(title: "d", abbreviation: ";d", content: "D", groupId: group.id, delimiterMode: .afterDelimiter(keepDelimiter: false))
         let m = matcher([keep, drop])
         XCTAssertNil(type(";k", into: m))
-        XCTAssertEqual(type(";k ", into: m)?.backspaceCount, 2)
-        XCTAssertEqual(type(";d,", into: m)?.backspaceCount, 3)
+        let kept = type(";k ", into: m)
+        XCTAssertEqual(kept?.backspaceCount, 3, "Delimiter already reached the app, so it is deleted too")
+        XCTAssertEqual(kept?.delimiterToReinsert, " ")
+        let dropped = type(";d,", into: m)
+        XCTAssertEqual(dropped?.backspaceCount, 3)
+        XCTAssertNil(dropped?.delimiterToReinsert)
     }
 
     func testCaseModes() {
