@@ -74,9 +74,12 @@ public struct SnippetMatcher: Sendable {
                     guard allowed(entry, in: frontmostApp),
                           let matched = Self.suffixMatch(entry, in: beforeDelimiter),
                           case .afterDelimiter(let keep) = entry.snippet.delimiterMode else { continue }
+                    // The delimiter is already in the document, so it is always deleted with the
+                    // abbreviation and typed again after the expansion when it should be kept.
                     return SnippetMatch(snippet: entry.snippet, typedAbbreviation: matched,
-                                        backspaceCount: keep ? matched.count : matched.count + lastTyped.count,
-                                        keepDelimiter: keep)
+                                        backspaceCount: matched.count + lastTyped.count,
+                                        keepDelimiter: keep,
+                                        delimiterToReinsert: keep ? lastTyped : nil)
                 }
             }
         }

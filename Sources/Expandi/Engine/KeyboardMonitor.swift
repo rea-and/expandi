@@ -9,6 +9,17 @@ public struct SnippetMatch: Sendable {
     public let typedAbbreviation: String
     public let backspaceCount: Int
     public let keepDelimiter: Bool
+    /// The delimiter typed after the abbreviation, to re-insert after the expansion when it is kept.
+    /// It has already reached the app by the time Expandi deletes the abbreviation, so it is deleted too.
+    public var delimiterToReinsert: String? = nil
+    
+    public init(snippet: Snippet, typedAbbreviation: String, backspaceCount: Int, keepDelimiter: Bool, delimiterToReinsert: String? = nil) {
+        self.snippet = snippet
+        self.typedAbbreviation = typedAbbreviation
+        self.backspaceCount = backspaceCount
+        self.keepDelimiter = keepDelimiter
+        self.delimiterToReinsert = delimiterToReinsert
+    }
 }
 
 public protocol KeyboardMonitorDelegate: AnyObject, Sendable {
