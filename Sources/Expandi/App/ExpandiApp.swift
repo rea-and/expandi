@@ -14,12 +14,7 @@ public struct ExpandiApp: App {
         }
     }
     
-    public init() {
-        if CommandLine.arguments.contains("--test") {
-            TestRunner.runAllTests()
-            exit(0)
-        }
-    }
+    public init() {}
     
     public var body: some Scene {
         Window("Expandi", id: "main") {

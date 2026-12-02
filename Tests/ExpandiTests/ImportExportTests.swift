@@ -1,0 +1,56 @@
+import XCTest
+@testable import Expandi
+
+final class ImportExportTests: XCTestCase {
+    func testJSONRoundTrip() throws {
+        let group = SnippetGroup(name: "Test Group", prefix: ";")
+        let snippet = Snippet(title: "Test Snippet", abbreviation: ";test", content: "Hello JSON", groupId: group.id)
+        let data = try Exporter.shared.exportJSON(groups: [group], snippets: [snippet])
+        XCTAssertFalse(data.isEmpty)
+
+        var groups: [SnippetGroup] = []
+        var snippets: [Snippet] = []
+        let result = try Importer.shared.importJSON(data: data, into: &groups, existingSnippets: &snippets, resolutionMode: .overwrite)
+        XCTAssertEqual(result.snippetsImported, 1)
+        XCTAssertEqual(snippets.first?.abbreviation, ";test")
+    }
+
+    func testCSVRoundTripWithQuotesAndNewlines() {
+        let group = SnippetGroup(name: "CSV Group", prefix: ";")
+        let snippet = Snippet(title: "Quote Test", abbreviation: ";quote",
+                              content: "Line 1 with, comma\n\"Line 2 with quotes\"", groupId: group.id)
+        let csv = Exporter.shared.exportCSV(groups: [group], snippets: [snippet])
+        XCTAssertTrue(csv.contains("Line 1 with, comma"))
+
+        var groups: [SnippetGroup] = []
+        var snippets: [Snippet] = []
+        let result = Importer.shared.importCSV(csvString: csv, into: &groups, existingSnippets: &snippets, resolutionMode: .overwrite)
+        XCTAssertEqual(result.snippetsImported, 1)
+        XCTAssertEqual(snippets.first?.content, snippet.content)
+    }
+
+    func testLegacyThreeColumnCSVImport() throws {
+        let url = TestSupport.resourcesDirectory.appendingPathComponent("Basics.csv")
+        let csv = try String(contentsOf: url, encoding: .utf8)
+
+        var groups: [SnippetGroup] = []
+        var snippets: [Snippet] = []
+        let result = Importer.shared.importCSV(csvString: csv, defaultGroupName: "Basics",
+                                               into: &groups, existingSnippets: &snippets, resolutionMode: .overwrite)
+        XCTAssertGreaterThanOrEqual(result.snippetsImported, 10)
+        XCTAssertEqual(groups.first?.name, "Basics")
+
+        let bb = try XCTUnwrap(snippets.first { $0.abbreviation == ";bb" })
+        XCTAssertEqual(bb.content, "🔵")
+        XCTAssertEqual(bb.title, "Blue Dot")
+
+        let dd = try XCTUnwrap(snippets.first { $0.abbreviation == ";dd" })
+        XCTAssertTrue(dd.content.contains("{{date:"))
+
+        let pm = try XCTUnwrap(snippets.first { $0.abbreviation == ";pm" })
+        XCTAssertTrue(pm.content.contains("{{fill:Incident Name}}"), pm.content)
+        let eval = MacroEvaluator.shared.evaluate(snippet: pm, fillInValues: ["fill_Incident Name": "API Gateway Timeout"])
+        XCTAssertTrue(eval.text.contains("API Gateway Timeout"))
+        XCTAssertFalse(eval.text.contains("%filltext"))
+    }
+}

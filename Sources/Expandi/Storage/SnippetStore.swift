@@ -16,11 +16,22 @@ public final class SnippetStore: ObservableObject {
     private let groupsURL: URL
     private let settingsURL: URL
     private let statsURL: URL
+    /// When false, the store never pushes its data into the global KeyboardMonitor (used by tests).
+    private let syncsKeyboardMonitor: Bool
     
-    public init() {
-        // Setup Application Support directory
-        let baseDir = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.appSupportDir = baseDir.appendingPathComponent("Expandi", isDirectory: true)
+    public static var defaultDirectory: URL {
+        let baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return baseDir.appendingPathComponent("Expandi", isDirectory: true)
+    }
+    
+    public convenience init() {
+        self.init(directory: SnippetStore.defaultDirectory)
+    }
+    
+    /// Creates a store backed by `directory`. Tests pass a temporary directory so they never touch the user's library.
+    public init(directory: URL, syncsKeyboardMonitor: Bool = true) {
+        self.syncsKeyboardMonitor = syncsKeyboardMonitor
+        self.appSupportDir = directory
         self.snippetsURL = appSupportDir.appendingPathComponent("snippets.json")
         self.groupsURL = appSupportDir.appendingPathComponent("groups.json")
         self.settingsURL = appSupportDir.appendingPathComponent("settings.json")
@@ -104,6 +115,7 @@ public final class SnippetStore: ObservableObject {
     }
     
     public func syncKeyboardMonitorCache() {
+        guard syncsKeyboardMonitor else { return }
         KeyboardMonitor.shared.updateCache(snippets: snippets, groups: groups, settings: settings)
     }
     
