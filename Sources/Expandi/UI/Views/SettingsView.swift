@@ -394,25 +394,21 @@ public struct SettingsView: View {
                 
                 Spacer()
                 
-                Picker("", selection: Binding(
-                    get: { store.settings.quickSearchHotkey },
-                    set: {
-                        store.settings.quickSearchHotkey = $0
-                        store.saveSettings()
-                        HotkeyManager.shared.register(shortcut: $0) {
-                            Task { @MainActor in
-                                AppDelegate.shared?.toggleQuickSearchHUD()
-                            }
+                ShortcutRecorder(
+                    shortcut: store.settings.quickSearchHotkey,
+                    onChange: { applyQuickSearchHotkey($0) },
+                    onRecordingChange: { recording in
+                        // Don't let the current shortcut fire while a new one is being typed
+                        if recording {
+                            HotkeyManager.shared.unregister()
+                        } else {
+                            applyQuickSearchHotkey(store.settings.quickSearchHotkey)
                         }
-                        hotkeyError = HotkeyManager.shared.registrationError
                     }
-                )) {
-                    Text("⌥ Space (Option + Space)").tag("Option+Space")
-                    Text("⇧⌘E (Cmd + Shift + E)").tag("Cmd+Shift+E")
-                    Text("⇧⌘K (Cmd + Shift + K)").tag("Cmd+Shift+K")
-                    Text("⌥⌘E (Option + Cmd + E)").tag("Option+Cmd+E")
-                }
-                .frame(width: 220)
+                )
+                
+                Button("Reset") { applyQuickSearchHotkey("Option+Space") }
+                    .controlSize(.small)
             }
             
             if let hotkeyError {
@@ -421,6 +417,17 @@ public struct SettingsView: View {
                     .foregroundStyle(.orange)
             }
         }
+    }
+    
+    private func applyQuickSearchHotkey(_ shortcut: String) {
+        store.settings.quickSearchHotkey = shortcut
+        store.saveSettings()
+        HotkeyManager.shared.register(shortcut: shortcut) {
+            Task { @MainActor in
+                AppDelegate.shared?.toggleQuickSearchHUD()
+            }
+        }
+        hotkeyError = HotkeyManager.shared.registrationError
     }
     
     // MARK: - Excluded Apps

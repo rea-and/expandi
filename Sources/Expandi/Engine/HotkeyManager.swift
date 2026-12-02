@@ -99,6 +99,14 @@ public final class HotkeyManager: @unchecked Sendable {
         return map
     }()
     
+    /// Canonical key name for a virtual key code ("space", "e", "f5"), or nil if unsupported.
+    public static func keyName(forKeyCode code: Int) -> String? {
+        let preferred = ["space", "return", "tab", "escape", "delete", "left", "right", "up", "down",
+                         "home", "end", "pageup", "pagedown"]
+        if let name = preferred.first(where: { keyCodes[$0] == code }) { return name }
+        return keyCodes.filter { $0.value == code }.map(\.key).min()
+    }
+    
     /// Parses "Option+Space", "Cmd+Shift+E", "Ctrl+Alt+F5". Returns nil for unknown keys or no key.
     public static func parseShortcut(_ shortcut: String) -> (keyCode: UInt32, modifiers: UInt32)? {
         var modifiers: UInt32 = 0
