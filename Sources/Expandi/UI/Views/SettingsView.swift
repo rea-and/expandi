@@ -237,6 +237,30 @@ public struct SettingsView: View {
             
             Divider()
             
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Clipboard Restore Delay:")
+                        .font(.system(size: 12))
+                    Spacer()
+                    Text("\(store.settings.clipboardRestoreDelayMs) ms")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                }
+                Slider(
+                    value: Binding(
+                        get: { Double(store.settings.clipboardRestoreDelayMs) },
+                        set: {
+                            store.settings.clipboardRestoreDelayMs = Int($0)
+                            store.saveSettings()
+                        }
+                    ),
+                    in: 200...3000,
+                    step: 100
+                )
+                Text("How long Expandi waits before putting your previous clipboard back. Increase it if an app sometimes pastes your old clipboard instead of the snippet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            
             Divider()
             
             VStack(alignment: .leading, spacing: 10) {
