@@ -21,7 +21,12 @@ public enum AbbreviationIssue: Equatable, Sendable {
 }
 
 public enum AbbreviationConflicts {
-    public static func issues(for snippet: Snippet, among snippets: [Snippet], groups: [SnippetGroup]) -> [AbbreviationIssue] {
+    public static func issues(
+        for snippet: Snippet,
+        among snippets: [Snippet],
+        groups: [SnippetGroup],
+        requireWordStart: Bool = false
+    ) -> [AbbreviationIssue] {
         let groupsById = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         func full(_ s: Snippet) -> String {
             s.effectiveAbbreviation(withGroupPrefix: groupsById[s.groupId]?.prefix ?? "").lowercased()
@@ -46,6 +51,11 @@ public enum AbbreviationConflicts {
             let lastPrefixLength = snippet.delimiterMode.isImmediate ? mine.count - 1 : mine.count
             guard lastPrefixLength >= theirs.count else { continue }
             for length in theirs.count...lastPrefixLength where String(mine.prefix(length)).hasSuffix(theirs) {
+                if requireWordStart, length > theirs.count {
+                    // With word-start matching, a match in the middle of a word doesn't fire.
+                    let before = mine[mine.index(mine.startIndex, offsetBy: length - theirs.count - 1)]
+                    if before.isLetter || before.isNumber { continue }
+                }
                 issues.append(.shadowed(by: other))
                 break
             }

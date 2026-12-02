@@ -45,6 +45,8 @@ public struct AppSettings: Codable, Sendable {
     public var clipboardRestoreDelayMs: Int
     /// Backspace pressed right after an expansion turns it back into the typed abbreviation.
     public var backspaceUndoesExpansion: Bool
+    /// Only expand when the abbreviation starts a word ("btw" won't fire inside "abtw").
+    public var requireWordStart: Bool
     public var quickSearchHotkey: String
     public var showMenuBarIcon: Bool
     public var showDockIcon: Bool
@@ -64,6 +66,7 @@ public struct AppSettings: Codable, Sendable {
         expansionDelayMs: Int = 10,
         clipboardRestoreDelayMs: Int = 600,
         backspaceUndoesExpansion: Bool = true,
+        requireWordStart: Bool = false,
         quickSearchHotkey: String = "Option+Space",
         showMenuBarIcon: Bool = true,
         showDockIcon: Bool = true,
@@ -82,6 +85,7 @@ public struct AppSettings: Codable, Sendable {
         self.expansionDelayMs = expansionDelayMs
         self.clipboardRestoreDelayMs = clipboardRestoreDelayMs
         self.backspaceUndoesExpansion = backspaceUndoesExpansion
+        self.requireWordStart = requireWordStart
         self.quickSearchHotkey = quickSearchHotkey
         self.showMenuBarIcon = showMenuBarIcon
         self.showDockIcon = showDockIcon
@@ -103,6 +107,7 @@ public struct AppSettings: Codable, Sendable {
         self.expansionDelayMs = try container.decodeIfPresent(Int.self, forKey: .expansionDelayMs) ?? 10
         self.clipboardRestoreDelayMs = try container.decodeIfPresent(Int.self, forKey: .clipboardRestoreDelayMs) ?? 600
         self.backspaceUndoesExpansion = try container.decodeIfPresent(Bool.self, forKey: .backspaceUndoesExpansion) ?? true
+        self.requireWordStart = try container.decodeIfPresent(Bool.self, forKey: .requireWordStart) ?? false
         self.quickSearchHotkey = try container.decodeIfPresent(String.self, forKey: .quickSearchHotkey) ?? "Option+Space"
         self.showMenuBarIcon = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
         self.showDockIcon = try container.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? true

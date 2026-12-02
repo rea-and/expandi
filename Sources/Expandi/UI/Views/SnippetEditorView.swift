@@ -58,7 +58,10 @@ public struct SnippetEditorView: View {
     
     private var abbreviationIssues: [AbbreviationIssue] {
         guard let snippet = currentSnippet else { return [] }
-        return AbbreviationConflicts.issues(for: snippet, among: store.snippets, groups: store.groups)
+        return AbbreviationConflicts.issues(
+            for: snippet, among: store.snippets, groups: store.groups,
+            requireWordStart: store.settings.requireWordStart
+        )
     }
     
     public var body: some View {
