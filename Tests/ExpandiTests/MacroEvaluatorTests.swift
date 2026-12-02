@@ -1,0 +1,77 @@
+import XCTest
+@testable import Expandi
+
+final class MacroEvaluatorTests: XCTestCase {
+    let evaluator = MacroEvaluator.shared
+    let group = UUID()
+
+    private func snippet(_ content: String, abbr: String = ";t", case cs: CaseSensitivity = .adaptCase) -> Snippet {
+        Snippet(title: "T", abbreviation: abbr, content: content, groupId: group, caseSensitivity: cs)
+    }
+
+    func testDateMacros() {
+        let res = evaluator.evaluate(snippet: snippet("Date: {{date:yyyy-MM-dd}}"))
+        XCTAssertEqual(res.text, "Date: \(TestSupport.formatted(Date(), "yyyy-MM-dd"))")
+
+        let math = evaluator.evaluate(snippet: snippet("{{date:offset=+7d,format=yyyy-MM-dd}}"))
+        let nextWeek = Calendar.current.date(byAdding: .day, value: 7, to: Date())!
+        XCTAssertEqual(math.text, TestSupport.formatted(nextWeek, "yyyy-MM-dd"))
+    }
+
+    func testFillInExtractionAndEvaluation() {
+        let content = "Hello {{fill:First Name:default=Andrea}}, notes: {{multiline:Details:default=No notes}}."
+        let fields = evaluator.extractFillInFields(from: content)
+        XCTAssertEqual(fields.count, 2)
+        XCTAssertEqual(fields[0].label, "First Name")
+        XCTAssertEqual(fields[0].defaultValue, "Andrea")
+        XCTAssertEqual(fields[1].label, "Details")
+
+        let s = snippet(content)
+        XCTAssertEqual(evaluator.evaluate(snippet: s).text, "Hello Andrea, notes: No notes.")
+        let custom = evaluator.evaluate(
+            snippet: s,
+            fillInValues: ["fill_First Name": "Sarah", "multi_Details": "Urgent review required"]
+        )
+        XCTAssertEqual(custom.text, "Hello Sarah, notes: Urgent review required.")
+    }
+
+    func testDatePickerFillIn() {
+        let content = "Meeting scheduled for {{datepicker:Meeting Date:format=yyyy-MM-dd}}."
+        let fields = evaluator.extractFillInFields(from: content)
+        XCTAssertEqual(fields.count, 1)
+        XCTAssertEqual(fields[0].type, .datePicker)
+        let res = evaluator.evaluate(snippet: snippet(content), fillInValues: ["date_Meeting Date": "2026-12-25"])
+        XCTAssertEqual(res.text, "Meeting scheduled for 2026-12-25.")
+    }
+
+    func testOptionalSections() {
+        let content = "Hello!\n{{opt:Include signature:Best regards,\nAndrea}}"
+        let fields = evaluator.extractFillInFields(from: content)
+        XCTAssertEqual(fields.count, 1)
+        XCTAssertEqual(fields[0].type, .optionalSection)
+        let s = snippet(content)
+        XCTAssertEqual(evaluator.evaluate(snippet: s, fillInValues: ["opt_Include signature": "true"]).text,
+                       "Hello!\nBest regards,\nAndrea")
+        XCTAssertEqual(evaluator.evaluate(snippet: s, fillInValues: ["opt_Include signature": "false"]).text,
+                       "Hello!\n")
+    }
+
+    func testCursorPositioning() {
+        let res = evaluator.evaluate(snippet: snippet("console.log(\"{{cursor}}\");"))
+        XCTAssertEqual(res.text, "console.log(\"\");")
+        XCTAssertEqual(res.cursorOffsetFromEnd, 3)
+    }
+
+    func testNestedSnippets() {
+        let a = Snippet(title: "Sig", abbreviation: ";sig", content: "Best,\nAndrea", groupId: group)
+        let b = Snippet(title: "Msg", abbreviation: ";msg", content: "Hi there!\n\n{{snippet:;sig}}", groupId: group)
+        XCTAssertEqual(evaluator.evaluate(snippet: b, allSnippets: [a, b]).text, "Hi there!\n\nBest,\nAndrea")
+    }
+
+    func testCaseAdaptation() {
+        let s = snippet("alpha beta", abbr: ";alpha")
+        XCTAssertEqual(evaluator.evaluate(snippet: s, typedTrigger: ";alpha").text, "alpha beta")
+        XCTAssertEqual(evaluator.evaluate(snippet: s, typedTrigger: ";Alpha").text, "Alpha beta")
+        XCTAssertEqual(evaluator.evaluate(snippet: s, typedTrigger: ";ALPHA").text, "ALPHA BETA")
+    }
+}

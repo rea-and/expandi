@@ -11,5 +11,10 @@ let package = Package(
             name: "Expandi",
             path: "Sources/Expandi"
         ),
+        .testTarget(
+            name: "ExpandiTests",
+            dependencies: ["Expandi"],
+            path: "Tests/ExpandiTests"
+        ),
     ]
 )

@@ -148,10 +148,10 @@ Run the deploy script to build and install into `/Applications`:
 ./deploy.sh
 ```
 
-### Running Self-Tests
-Expandi includes an internal 9-suite verification test runner covering all macro engines, fill-ins, date math, case adaptation, and import/export:
+### Running Tests
+The XCTest suite covers the macro engine, fill-ins, date math, case adaptation, import/export and the snippet store. Every test uses a temporary directory, so your snippet library is never touched:
 ```bash
-./build/Expandi.app/Contents/MacOS/Expandi --test
+swift test
 ```
 
 ### Cleaning Build Artifacts
