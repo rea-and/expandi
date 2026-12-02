@@ -534,9 +534,63 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
 
     @objc private func handleRecentSnippetClick(_ sender: NSMenuItem) {
         guard let snippet = sender.representedObject as? Snippet else { return }
-        let evaluated = MacroEvaluator.shared.evaluate(snippet: snippet, allSnippets: SnippetStore.shared.snippets)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(evaluated.text, forType: .string)
+        evaluateOffMain(snippet) { evaluated in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(evaluated.text, forType: .string)
+        }
+    }
+    
+    // MARK: - Expansion Pipeline
+    
+    /// Macro evaluation can run shell commands and AppleScript, so it never runs on the main thread:
+    /// the keyboard event tap lives on the main run loop and would stall typing system-wide.
+    /// A serial queue also keeps NSAppleScript use to one thread at a time.
+    private static let evaluationQueue = DispatchQueue(label: "app.expandi.evaluate", qos: .userInitiated)
+    
+    private func evaluateOffMain(
+        _ snippet: Snippet,
+        fillInValues: [String: String] = [:],
+        typedTrigger: String? = nil,
+        then completion: @escaping @MainActor @Sendable (MacroEvaluationResult) -> Void
+    ) {
+        let allSnippets = SnippetStore.shared.snippets
+        Self.evaluationQueue.async {
+            let result = MacroEvaluator.shared.evaluate(
+                snippet: snippet,
+                fillInValues: fillInValues,
+                allSnippets: allSnippets,
+                typedTrigger: typedTrigger
+            )
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { completion(result) }
+            }
+        }
+    }
+    
+    /// Evaluates the snippet off the main thread, then types the result and records usage.
+    private func expand(_ snippet: Snippet, fillInValues: [String: String] = [:], typedTrigger: String?, backspaceCount: Int) {
+        evaluateOffMain(snippet, fillInValues: fillInValues, typedTrigger: typedTrigger) { [weak self] result in
+            let settings = SnippetStore.shared.settings
+            if settings.playSoundOnExpansion {
+                SoundPlayer.shared.playExpansionSound(soundName: settings.soundName)
+            }
+            TextInjector.shared.inject(
+                text: result.text,
+                backspaceCount: backspaceCount,
+                cursorOffsetFromEnd: result.cursorOffsetFromEnd,
+                keyPresses: result.keyPresses,
+                delayMs: settings.expansionDelayMs
+            ) {
+                Task { @MainActor in
+                    SnippetStore.shared.recordSnippetUsage(
+                        snippetId: snippet.id,
+                        abbreviationLength: backspaceCount,
+                        expandedLength: result.text.count
+                    )
+                    self?.rebuildStatusBarMenu()
+                }
+            }
+        }
     }
     
     // MARK: - KeyboardMonitorDelegate
@@ -556,36 +610,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
             return
         }
         
-        // Immediate expansion without fill-ins
-        let result = MacroEvaluator.shared.evaluate(
-            snippet: snippet,
-            allSnippets: SnippetStore.shared.snippets,
-            typedTrigger: match.typedAbbreviation
-        )
-        
-        // Play sound if configured
-        if SnippetStore.shared.settings.playSoundOnExpansion {
-            SoundPlayer.shared.playExpansionSound(soundName: SnippetStore.shared.settings.soundName)
-        }
-        
-        // Inject replacement
-        TextInjector.shared.inject(
-            text: result.text,
-            backspaceCount: match.backspaceCount,
-            cursorOffsetFromEnd: result.cursorOffsetFromEnd,
-            keyPresses: result.keyPresses,
-            delayMs: SnippetStore.shared.settings.expansionDelayMs
-        ) {
-            // Track statistics
-            Task { @MainActor in
-                SnippetStore.shared.recordSnippetUsage(
-                    snippetId: snippet.id,
-                    abbreviationLength: match.backspaceCount,
-                    expandedLength: result.text.count
-                )
-                self.rebuildStatusBarMenu()
-            }
-        }
+        expand(snippet, typedTrigger: match.typedAbbreviation, backspaceCount: match.backspaceCount)
     }
     
     // MARK: - Quick Search HUD
@@ -639,28 +664,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
                 let match = SnippetMatch(snippet: snippet, typedAbbreviation: snippet.abbreviation, backspaceCount: 0, keepDelimiter: false)
                 self.showFillInModal(snippet: snippet, match: match)
             } else {
-                let evaluated = MacroEvaluator.shared.evaluate(snippet: snippet, allSnippets: SnippetStore.shared.snippets)
-                
-                if SnippetStore.shared.settings.playSoundOnExpansion {
-                    SoundPlayer.shared.playExpansionSound(soundName: SnippetStore.shared.settings.soundName)
-                }
-                
-                TextInjector.shared.inject(
-                    text: evaluated.text,
-                    backspaceCount: 0,
-                    cursorOffsetFromEnd: evaluated.cursorOffsetFromEnd,
-                    keyPresses: evaluated.keyPresses,
-                    delayMs: SnippetStore.shared.settings.expansionDelayMs
-                ) {
-                    Task { @MainActor in
-                        SnippetStore.shared.recordSnippetUsage(
-                            snippetId: snippet.id,
-                            abbreviationLength: 0,
-                            expandedLength: evaluated.text.count
-                        )
-                        self.rebuildStatusBarMenu()
-                    }
-                }
+                self.expand(snippet, typedTrigger: nil, backspaceCount: 0)
             }
         }
     }
@@ -689,34 +693,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
                 previousApp?.activate()
                 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    guard let self = self else { return }
-                    let evaluated = MacroEvaluator.shared.evaluate(
-                        snippet: snippet,
+                    self?.expand(
+                        snippet,
                         fillInValues: fillInValues,
-                        allSnippets: SnippetStore.shared.snippets,
-                        typedTrigger: match.typedAbbreviation
+                        typedTrigger: match.typedAbbreviation,
+                        backspaceCount: match.backspaceCount
                     )
-                    
-                    if SnippetStore.shared.settings.playSoundOnExpansion {
-                        SoundPlayer.shared.playExpansionSound(soundName: SnippetStore.shared.settings.soundName)
-                    }
-                    
-                    TextInjector.shared.inject(
-                        text: evaluated.text,
-                        backspaceCount: match.backspaceCount,
-                        cursorOffsetFromEnd: evaluated.cursorOffsetFromEnd,
-                        keyPresses: evaluated.keyPresses,
-                        delayMs: SnippetStore.shared.settings.expansionDelayMs
-                    ) {
-                        Task { @MainActor in
-                            SnippetStore.shared.recordSnippetUsage(
-                                snippetId: snippet.id,
-                                abbreviationLength: match.backspaceCount,
-                                expandedLength: evaluated.text.count
-                            )
-                            self.rebuildStatusBarMenu()
-                        }
-                    }
                 }
             },
             onCancel: { [weak panel] in
