@@ -46,6 +46,10 @@ public final class KeyboardMonitor: @unchecked Sendable {
     /// True while some app has Secure Keyboard Entry enabled (password fields, Terminal's option, etc.).
     public static var isSecureInputActive: Bool { IsSecureEventInputEnabled() }
     
+    /// Keys that move the caret or abandon input, after which typed text no longer ends at the caret:
+    /// Escape, arrows, Home, End, Page Up/Down, forward delete.
+    public static let caretMovingKeyCodes: Set<Int> = [53, 123, 124, 125, 126, 115, 119, 116, 121, 117]
+    
     // MARK: - Snapshot Sync
     
     public func updateCache(snippets: [Snippet], groups: [SnippetGroup], settings: AppSettings) {
@@ -165,7 +169,11 @@ public final class KeyboardMonitor: @unchecked Sendable {
     private func startEventTap() -> Bool {
         if eventTap != nil { return true }
         
+        // Mouse clicks are observed only to reset the buffer: the caret may have moved.
         let eventMask = (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.leftMouseDown.rawValue)
+            | (1 << CGEventType.rightMouseDown.rawValue)
+            | (1 << CGEventType.otherMouseDown.rawValue)
         let observer = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         
         // 1. Try HID Level first (hardware level before application filtering)
@@ -233,6 +241,11 @@ public final class KeyboardMonitor: @unchecked Sendable {
             return Unmanaged.passRetained(event)
         }
         
+        if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
+            clearBuffer()
+            return Unmanaged.passRetained(event)
+        }
+        
         guard type == .keyDown else {
             return Unmanaged.passRetained(event)
         }
@@ -261,8 +274,8 @@ public final class KeyboardMonitor: @unchecked Sendable {
             return Unmanaged.passRetained(event)
         }
         
-        // Handle Escape (keyCode 53), Arrows (123...126)
-        if keyCode == 53 || (keyCode >= 123 && keyCode <= 126) {
+        // Escape, arrows and other caret-moving keys
+        if Self.caretMovingKeyCodes.contains(Int(keyCode)) {
             clearBuffer()
             return Unmanaged.passRetained(event)
         }
@@ -301,10 +314,10 @@ public final class KeyboardMonitor: @unchecked Sendable {
     
     private func startNSEventFallback() {
         stopNSEventFallback()
-        globalNSEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+        globalNSEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self = self else { return }
             if self.eventTap == nil {
-                self.processNSEvent(event)
+                if event.type == .keyDown { self.processNSEvent(event) } else { self.clearBuffer() }
             }
         }
     }
@@ -347,7 +360,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
             bufferLock.unlock()
             return
         }
-        if event.keyCode == 53 || (event.keyCode >= 123 && event.keyCode <= 126) {
+        if Self.caretMovingKeyCodes.contains(Int(event.keyCode)) {
             clearBuffer()
             return
         }
