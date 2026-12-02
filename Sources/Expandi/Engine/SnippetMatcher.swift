@@ -79,7 +79,7 @@ public struct SnippetMatcher: Sendable {
                     return SnippetMatch(snippet: entry.snippet, typedAbbreviation: matched,
                                         backspaceCount: matched.count + lastTyped.count,
                                         keepDelimiter: keep,
-                                        delimiterToReinsert: keep ? lastTyped : nil)
+                                        typedDelimiter: lastTyped)
                 }
             }
         }

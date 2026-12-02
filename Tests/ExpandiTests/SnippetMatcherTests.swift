@@ -93,3 +93,22 @@ final class DelimiterNormalizationTests: XCTestCase {
         }
     }
 }
+
+final class UndoTests: XCTestCase {
+    func testUndoTriggerRules() {
+        let undo = PendingUndo(insertedLength: 10, originalText: ";sig ", expiresAt: Date().addingTimeInterval(30))
+        XCTAssertTrue(undo.isUndoTrigger(keyCode: 51, hasModifiers: false))
+        XCTAssertFalse(undo.isUndoTrigger(keyCode: 51, hasModifiers: true))
+        XCTAssertFalse(undo.isUndoTrigger(keyCode: 0, hasModifiers: false))
+        XCTAssertFalse(undo.isUndoTrigger(keyCode: 51, hasModifiers: false, now: Date().addingTimeInterval(60)))
+    }
+
+    func testTypedTextIncludesDiscardedDelimiter() {
+        let g = SnippetGroup(name: "G", prefix: "")
+        let s = Snippet(title: "d", abbreviation: ";d", content: "", groupId: g.id, delimiterMode: .afterDelimiter(keepDelimiter: false))
+        let m = SnippetMatcher(snippets: [s], groups: [g], settings: AppSettings())
+        let hit = m.match(buffer: ";d.", lastTyped: ".", frontmostApp: nil)
+        XCTAssertEqual(hit?.typedText, ";d.")
+        XCTAssertNil(hit?.delimiterToReinsert)
+    }
+}

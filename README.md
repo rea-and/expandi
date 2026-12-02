@@ -15,6 +15,7 @@ Expandi monitors keystroke abbreviations system-wide across all your application
   - *Adapt to Typed Case*: Typing `;date` -> `today`, `;Date` -> `Today`, `;DATE` -> `TODAY`.
   - *Exact Match Only*: Only triggers when the casing matches exactly.
   - *Case-Insensitive*: Expands stored casing regardless of what was typed.
+- **Backspace to Undo**: Pressing Backspace right after an expansion turns it back into the abbreviation you typed (can be turned off in Settings).
 - **Excluded Applications**: Configure apps where expansion is globally paused (e.g. password managers or terminal).
 - **Clipboard Restoration**: Snippet expansion via clipboard preserves and restores your previous pasteboard contents.
 - **Subtle Audio Feedback**: Optional audio confirmation upon expansion with selectable macOS system sounds (*Tink*, *Pop*, *Glass*, *Purr*, etc.).

@@ -314,6 +314,15 @@ public struct SettingsView: View {
     @ViewBuilder
     private var expansionSection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            Toggle("Backspace right after an expansion undoes it", isOn: Binding(
+                get: { store.settings.backspaceUndoesExpansion },
+                set: {
+                    store.settings.backspaceUndoesExpansion = $0
+                    store.saveSettings()
+                }
+            ))
+            .font(.system(size: 12))
+            
             Text("Default Behavior for New Snippets")
                 .font(.system(size: 13, weight: .semibold))
             
