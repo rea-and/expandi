@@ -126,3 +126,21 @@ final class MacroInjectionTests: XCTestCase {
         XCTAssertEqual(res.cursorOffsetFromEnd, 5)
     }
 }
+
+final class ShellExecutionTests: XCTestCase {
+    func testLargeOutputDoesNotDeadlock() {
+        let out = MacroEvaluator.shared.executeShellCommand("head -c 300000 /dev/zero | tr '\\0' 'a'")
+        XCTAssertEqual(out.count, 300_000)
+    }
+
+    func testLongRunningCommandTimesOut() {
+        let start = Date()
+        let out = MacroEvaluator.shared.executeShellCommand("sleep 30", timeout: 1)
+        XCTAssertTrue(out.contains("timed out"), out)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+    }
+
+    func testCommandDoesNotWaitForStdin() {
+        XCTAssertEqual(MacroEvaluator.shared.executeShellCommand("cat; echo done"), "done")
+    }
+}

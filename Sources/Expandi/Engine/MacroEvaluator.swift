@@ -583,24 +583,53 @@ public final class MacroEvaluator: Sendable {
     
     // MARK: - Script Execution
     
-    private func executeShellCommand(_ command: String) -> String {
+    /// Seconds a shell macro may run before it is stopped.
+    public static let shellTimeout: TimeInterval = 5
+    
+    func executeShellCommand(_ command: String, timeout: TimeInterval = MacroEvaluator.shellTimeout) -> String {
         let process = Process()
         let pipe = Pipe()
         
         process.standardOutput = pipe
         process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
         process.arguments = ["-c", command]
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
         
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        
         do {
             try process.run()
-            process.waitUntilExit()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8) ?? ""
-            return output.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             return "[Shell Execution Error: \(error.localizedDescription)]"
         }
+        
+        // Drain output while the command runs; waiting first would deadlock once the pipe buffer (~64 KB) fills.
+        let collected = OutputCollector()
+        let reader = DispatchQueue(label: "app.expandi.shell-reader")
+        let readDone = DispatchSemaphore(value: 0)
+        reader.async {
+            collected.data = pipe.fileHandleForReading.readDataToEndOfFile()
+            readDone.signal()
+        }
+        
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            if finished.wait(timeout: .now() + 1) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+            }
+            // Children may still hold the pipe open; don't wait on them.
+            _ = readDone.wait(timeout: .now() + 0.5)
+            return "[Shell command timed out after \(Int(timeout))s]"
+        }
+        _ = readDone.wait(timeout: .now() + 1)
+        let output = String(data: collected.data, encoding: .utf8) ?? ""
+        return output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    
+    private final class OutputCollector: @unchecked Sendable {
+        var data = Data()
     }
     
     private func executeAppleScript(_ script: String) -> String {
