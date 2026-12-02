@@ -1,0 +1,79 @@
+import XCTest
+@testable import Expandi
+
+final class SnippetMatcherTests: XCTestCase {
+    let group = SnippetGroup(name: "G", prefix: ";")
+
+    private func matcher(_ snippets: [Snippet], groups: [SnippetGroup]? = nil, settings: AppSettings = AppSettings()) -> SnippetMatcher {
+        SnippetMatcher(snippets: snippets, groups: groups ?? [group], settings: settings)
+    }
+
+    private func type(_ text: String, into m: SnippetMatcher, app: String? = nil) -> SnippetMatch? {
+        var buffer = ""
+        for ch in text {
+            buffer.append(ch)
+            if let hit = m.match(buffer: buffer, lastTyped: String(ch), frontmostApp: app) { return hit }
+        }
+        return nil
+    }
+
+    func testImmediateMatchWithGroupPrefix() {
+        let s = Snippet(title: "Sig", abbreviation: "sig", content: "x", groupId: group.id)
+        let hit = type("hello ;sig", into: matcher([s]))
+        XCTAssertEqual(hit?.snippet.id, s.id)
+        XCTAssertEqual(hit?.backspaceCount, 4)
+    }
+
+    func testLongestMatchWinsRegardlessOfOrder() {
+        let short = Snippet(title: "a", abbreviation: ";ab", content: "1", groupId: group.id, delimiterMode: .afterDelimiter(keepDelimiter: true))
+        let long = Snippet(title: "b", abbreviation: ";xab", content: "2", groupId: group.id, delimiterMode: .afterDelimiter(keepDelimiter: true))
+        let m = matcher([short, long])
+        XCTAssertEqual(type(";xab ", into: m)?.snippet.id, long.id)
+        XCTAssertEqual(type(";ab ", into: m)?.snippet.id, short.id)
+    }
+
+    func testDelimiterModeBackspaces() {
+        let keep = Snippet(title: "k", abbreviation: ";k", content: "K", groupId: group.id, delimiterMode: .afterDelimiter(keepDelimiter: true))
+        let drop = Snippet(title: "d", abbreviation: ";d", content: "D", groupId: group.id, delimiterMode: .afterDelimiter(keepDelimiter: false))
+        let m = matcher([keep, drop])
+        XCTAssertNil(type(";k", into: m))
+        XCTAssertEqual(type(";k ", into: m)?.backspaceCount, 2)
+        XCTAssertEqual(type(";d,", into: m)?.backspaceCount, 3)
+    }
+
+    func testCaseModes() {
+        let exact = Snippet(title: "e", abbreviation: ";Ex", content: "", groupId: group.id, caseSensitivity: .exactMatch)
+        let loose = Snippet(title: "l", abbreviation: ";lo", content: "", groupId: group.id, caseSensitivity: .adaptCase)
+        let m = matcher([exact, loose])
+        XCTAssertNil(type(";ex", into: m))
+        XCTAssertEqual(type(";Ex", into: m)?.snippet.id, exact.id)
+        XCTAssertEqual(type(";LO", into: m)?.typedAbbreviation, ";LO")
+    }
+
+    func testDisabledGroupsDeletedSnippetsAndExclusions() {
+        var off = SnippetGroup(name: "Off", prefix: "")
+        off.isEnabled = false
+        var excludedGroup = SnippetGroup(name: "Ex", prefix: "")
+        excludedGroup.excludedApps = ["com.example.term"]
+        var deleted = Snippet(title: "x", abbreviation: ";del", content: "", groupId: group.id)
+        deleted.isDeleted = true
+        let inOff = Snippet(title: "o", abbreviation: ";off", content: "", groupId: off.id)
+        let inEx = Snippet(title: "e", abbreviation: ";exg", content: "", groupId: excludedGroup.id)
+        var settings = AppSettings()
+        settings.excludedAppBundleIds = ["com.example.pw"]
+        let m = matcher([deleted, inOff, inEx], groups: [group, off, excludedGroup], settings: settings)
+
+        XCTAssertNil(type(";del", into: m))
+        XCTAssertNil(type(";off", into: m))
+        XCTAssertNil(type(";exg", into: m, app: "com.example.term"))
+        XCTAssertNotNil(type(";exg", into: m, app: "com.example.other"))
+        XCTAssertNil(type(";exg", into: m, app: "com.example.pw"))
+    }
+
+    func testPausedExpansionMatchesNothing() {
+        var settings = AppSettings()
+        settings.isExpansionEnabled = false
+        let s = Snippet(title: "s", abbreviation: ";s", content: "", groupId: group.id)
+        XCTAssertNil(type(";s", into: matcher([s], settings: settings)))
+    }
+}

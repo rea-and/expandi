@@ -33,10 +33,9 @@ public final class KeyboardMonitor: @unchecked Sendable {
     public private(set) var isMonitoring = false
     public private(set) var isAccessibilityGranted = false
     
-    // Cached snapshot of active snippets & settings for lightning-fast matching inside the tap callback
-    private var cachedSnippets: [Snippet] = []
-    private var cachedGroups: [SnippetGroup] = []
-    private var cachedSettings: AppSettings = AppSettings()
+    // Precomputed matcher and frontmost app, so the tap callback does no scanning or workspace queries
+    private var matcher = SnippetMatcher()
+    private var frontmostBundleId: String? = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
     private let cacheLock = NSLock()
     
     public init() {
@@ -50,10 +49,9 @@ public final class KeyboardMonitor: @unchecked Sendable {
     // MARK: - Snapshot Sync
     
     public func updateCache(snippets: [Snippet], groups: [SnippetGroup], settings: AppSettings) {
+        let built = SnippetMatcher(snippets: snippets, groups: groups, settings: settings)
         cacheLock.lock()
-        self.cachedSnippets = snippets
-        self.cachedGroups = groups
-        self.cachedSettings = settings
+        self.matcher = built
         cacheLock.unlock()
     }
     
@@ -126,8 +124,12 @@ public final class KeyboardMonitor: @unchecked Sendable {
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             guard let self = self else { return }
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self.cacheLock.lock()
+            self.frontmostBundleId = app?.bundleIdentifier ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            self.cacheLock.unlock()
             self.clearBuffer()
             // If the event tap was not active, check if accessibility was granted in the background
             if self.eventTap == nil && self.isMonitoring {
@@ -370,91 +372,13 @@ public final class KeyboardMonitor: @unchecked Sendable {
     
     private func checkForMatch(in currentBuffer: String, lastTyped: String) -> SnippetMatch? {
         cacheLock.lock()
-        let settings = self.cachedSettings
-        let snippets = self.cachedSnippets
-        let groups = self.cachedGroups
+        let matcher = self.matcher
+        let frontmost = self.frontmostBundleId
         cacheLock.unlock()
         
-        guard settings.isExpansionEnabled else { return nil }
+        guard matcher.isEnabled else { return nil }
         // A password field (or another app) has secure keyboard entry on: never expand there.
         if Self.isSecureInputActive { return nil }
-        
-        // Check frontmost app exclusion
-        if let frontmostApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier {
-            if settings.excludedAppBundleIds.contains(frontmostApp) {
-                return nil
-            }
-        }
-        
-        let groupsMap = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) })
-        let delimiters = settings.delimiters
-        let isLastCharDelimiter = delimiters.contains(lastTyped)
-        
-        for snippet in snippets {
-            guard !snippet.isDeleted else { continue }
-            // If group exists, ensure it is enabled; if group doesn't exist, allow fallback
-            if let group = groupsMap[snippet.groupId], !group.isEnabled {
-                continue
-            }
-            let groupPrefix = groupsMap[snippet.groupId]?.prefix ?? ""
-            
-            if let frontmostApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-               let group = groupsMap[snippet.groupId],
-               group.excludedApps.contains(frontmostApp) {
-                continue
-            }
-            
-            let fullAbbr = snippet.effectiveAbbreviation(withGroupPrefix: groupPrefix)
-            guard !fullAbbr.isEmpty else { continue }
-            
-            switch snippet.delimiterMode {
-            case .immediate:
-                if let match = matchAbbreviation(fullAbbr: fullAbbr, in: currentBuffer, caseSensitivity: snippet.caseSensitivity) {
-                    return SnippetMatch(
-                        snippet: snippet,
-                        typedAbbreviation: match.matchedString,
-                        backspaceCount: match.matchedString.count,
-                        keepDelimiter: false
-                    )
-                }
-                
-            case .afterDelimiter(let keepDelimiter):
-                if isLastCharDelimiter {
-                    let bufferWithoutDelimiter = String(currentBuffer.dropLast(lastTyped.count))
-                    if let match = matchAbbreviation(fullAbbr: fullAbbr, in: bufferWithoutDelimiter, caseSensitivity: snippet.caseSensitivity) {
-                        return SnippetMatch(
-                            snippet: snippet,
-                            typedAbbreviation: match.matchedString,
-                            backspaceCount: keepDelimiter ? match.matchedString.count : (match.matchedString.count + lastTyped.count),
-                            keepDelimiter: keepDelimiter
-                        )
-                    }
-                }
-            }
-        }
-        
-        return nil
-    }
-    
-    private func matchAbbreviation(
-        fullAbbr: String,
-        in buffer: String,
-        caseSensitivity: CaseSensitivity
-    ) -> (matchedString: String, length: Int)? {
-        guard buffer.count >= fullAbbr.count else { return nil }
-        let suffix = String(buffer.suffix(fullAbbr.count))
-        
-        switch caseSensitivity {
-        case .exactMatch:
-            if suffix == fullAbbr {
-                return (suffix, fullAbbr.count)
-            }
-        case .adaptCase, .ignoreCase:
-            if suffix.caseInsensitiveCompare(fullAbbr) == .orderedSame {
-                return (suffix, fullAbbr.count)
-            }
-        }
-        
-        return nil
+        return matcher.match(buffer: currentBuffer, lastTyped: lastTyped, frontmostApp: frontmost)
     }
 }
