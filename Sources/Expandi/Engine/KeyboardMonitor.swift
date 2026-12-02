@@ -283,7 +283,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
         
         // Check for matching snippets
         if let match = checkForMatch(in: currentBuffer, lastTyped: typedString) {
-            logExpandi("KeyboardMonitor: MATCHED snippet '\(match.snippet.title)' (abbr: '\(match.snippet.abbreviation)')")
+            logExpandi("KeyboardMonitor: matched a snippet")
             clearBuffer()
             delegate?.keyboardMonitorDidMatchSnippet(match)
         }
@@ -356,7 +356,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
         bufferLock.unlock()
         
         if let match = checkForMatch(in: currentBuffer, lastTyped: chars) {
-            logExpandi("KeyboardMonitor (NSEvent fallback): MATCHED '\(match.snippet.title)'")
+            logExpandi("KeyboardMonitor (NSEvent fallback): matched a snippet")
             clearBuffer()
             delegate?.keyboardMonitorDidMatchSnippet(match)
         }

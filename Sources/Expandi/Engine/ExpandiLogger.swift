@@ -1,37 +1,26 @@
 import Foundation
+import os
 
-public final class ExpandiLogger: @unchecked Sendable {
-    public static let shared = ExpandiLogger()
-    private let logURL = URL(fileURLWithPath: "/tmp/expandi_debug.log")
-    private let lock = NSLock()
-    
-    public init() {}
-    
-    public func log(_ message: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        let timestamp = formatter.string(from: Date())
-        let line = "[\(timestamp)] \(message)\n"
-        
-        NSLog("Expandi: %@", message)
-        
-        if let data = line.data(using: .utf8) {
-            if FileManager.default.fileExists(atPath: logURL.path) {
-                if let handle = try? FileHandle(forWritingTo: logURL) {
-                    handle.seekToEndOfFile()
-                    handle.write(data)
-                    try? handle.close()
-                }
-            } else {
-                try? data.write(to: logURL)
-            }
-        }
+/// Logging goes to the unified system log (Console.app, subsystem "app.expandi.Expandi").
+/// Debug-level messages are not persisted by macOS, so per-keystroke logging costs nothing in
+/// normal use and nothing about what the user types is written to disk.
+public enum ExpandiLog {
+    static let logger = Logger(subsystem: "app.expandi.Expandi", category: "general")
+
+    /// Removes the world-readable /tmp log written by earlier versions, if it is ours.
+    public static func removeLegacyLogFile() {
+        let path = "/tmp/expandi_debug.log"
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              attrs[.type] as? FileAttributeType == .typeRegular,
+              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { return }
+        try? FileManager.default.removeItem(atPath: path)
     }
 }
 
 public func logExpandi(_ message: String) {
-    ExpandiLogger.shared.log(message)
+    ExpandiLog.logger.debug("\(message, privacy: .public)")
+}
+
+public func logExpandiError(_ message: String) {
+    ExpandiLog.logger.error("\(message, privacy: .public)")
 }
