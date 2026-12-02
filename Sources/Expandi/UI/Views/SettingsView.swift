@@ -12,6 +12,10 @@ public struct SettingsView: View {
     @State private var showingDeleteAllAlert = false
     @State private var showingResetDefaultsAlert = false
     @State private var showingFactoryResetAlert = false
+    @State private var backups: [URL] = []
+    @State private var selectedBackup: URL? = nil
+    @State private var backupToRestore: URL? = nil
+    @State private var backupMessage: String? = nil
     
     enum SettingsTab: String, CaseIterable, Identifiable {
         case general = "General"
@@ -490,6 +494,18 @@ public struct SettingsView: View {
     
     // MARK: - Advanced
     
+    private func reloadBackups() {
+        backups = store.listBackups()
+        if selectedBackup == nil || !backups.contains(where: { $0 == selectedBackup }) {
+            selectedBackup = backups.first
+        }
+    }
+    
+    private static func backupLabel(_ url: URL) -> String {
+        let name = url.deletingPathExtension().lastPathComponent
+        return name.replacingOccurrences(of: "library-", with: "")
+    }
+    
     @ViewBuilder
     private var advancedSection: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -512,6 +528,62 @@ public struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.secondary.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            
+            Divider()
+            
+            // Backups
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Backups")
+                    .font(.system(size: 13, weight: .semibold))
+                
+                HStack {
+                    Picker("", selection: $selectedBackup) {
+                        if backups.isEmpty {
+                            Text("No backups yet").tag(URL?.none)
+                        }
+                        ForEach(backups, id: \.self) { url in
+                            Text(Self.backupLabel(url)).tag(URL?.some(url))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                    
+                    Button("Restore...") {
+                        backupToRestore = selectedBackup
+                    }
+                    .disabled(selectedBackup == nil)
+                    
+                    Button("Show in Finder") {
+                        try? FileManager.default.createDirectory(at: store.backupsDirectory, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(store.backupsDirectory)
+                    }
+                }
+                .buttonStyle(.bordered)
+                
+                Text(backupMessage ?? "Expandi saves a copy of your snippets and groups once a day and keeps the last \(store.maxBackups).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .onAppear(perform: reloadBackups)
+            .alert("Restore this backup?", isPresented: Binding(
+                get: { backupToRestore != nil },
+                set: { if !$0 { backupToRestore = nil } }
+            )) {
+                Button("Cancel", role: .cancel) { backupToRestore = nil }
+                Button("Restore", role: .destructive) {
+                    guard let url = backupToRestore else { return }
+                    do {
+                        try store.restoreBackup(at: url)
+                        backupMessage = "Restored \(Self.backupLabel(url)). Your previous library was saved to the Backups folder."
+                    } catch {
+                        backupMessage = "Couldn't restore: \(error.localizedDescription)"
+                    }
+                    backupToRestore = nil
+                    reloadBackups()
+                }
+            } message: {
+                Text("Your current snippets and groups will be replaced. A copy of them is saved first.")
+            }
             
             Divider()
             
