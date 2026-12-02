@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import CoreGraphics
 import ApplicationServices
+import Carbon
 
 public struct SnippetMatch: Sendable {
     public let snippet: Snippet
@@ -42,6 +43,9 @@ public final class KeyboardMonitor: @unchecked Sendable {
         checkAccessibilityPermissions()
         setupAppSwitchObserver()
     }
+    
+    /// True while some app has Secure Keyboard Entry enabled (password fields, Terminal's option, etc.).
+    public static var isSecureInputActive: Bool { IsSecureEventInputEnabled() }
     
     // MARK: - Snapshot Sync
     
@@ -372,6 +376,8 @@ public final class KeyboardMonitor: @unchecked Sendable {
         cacheLock.unlock()
         
         guard settings.isExpansionEnabled else { return nil }
+        // A password field (or another app) has secure keyboard entry on: never expand there.
+        if Self.isSecureInputActive { return nil }
         
         // Check frontmost app exclusion
         if let frontmostApp = NSWorkspace.shared.frontmostApplication?.bundleIdentifier {

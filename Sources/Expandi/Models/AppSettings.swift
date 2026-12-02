@@ -23,6 +23,19 @@ public enum AppColorScheme: String, Codable, CaseIterable, Sendable {
 }
 
 public struct AppSettings: Codable, Sendable {
+    /// Apps where expansion is off out of the box: the system password prompt and common password managers.
+    public static let defaultExcludedAppBundleIds: [String] = [
+        "com.apple.SecurityAgent",
+        "com.apple.keychainaccess",
+        "com.apple.Passwords",
+        "com.1password.1password",
+        "com.agilebits.onepassword7",
+        "com.bitwarden.desktop",
+        "com.lastpass.LastPass",
+        "in.sinew.Enpass-Desktop",
+        "com.dashlane.dashlanephonefinal"
+    ]
+
     public var isExpansionEnabled: Bool
     public var playSoundOnExpansion: Bool
     public var soundName: String
@@ -49,7 +62,7 @@ public struct AppSettings: Codable, Sendable {
         showDockIcon: Bool = true,
         launchAtLogin: Bool = true,
         hideFromDockWhenClosed: Bool = true,
-        excludedAppBundleIds: [String] = ["com.apple.SecurityAgent"],
+        excludedAppBundleIds: [String] = AppSettings.defaultExcludedAppBundleIds,
         defaultDelimiterMode: String = "immediate",
         defaultCaseSensitivity: String = "adaptCase",
         delimiters: [String] = [" ", "\t", "\n", ",", ".", ";", ":", "!", "?", "/", "\\", "-", "(", ")", "[", "]", "{", "}"],
@@ -84,7 +97,7 @@ public struct AppSettings: Codable, Sendable {
         self.showDockIcon = try container.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? true
         self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? true
         self.hideFromDockWhenClosed = try container.decodeIfPresent(Bool.self, forKey: .hideFromDockWhenClosed) ?? true
-        self.excludedAppBundleIds = try container.decodeIfPresent([String].self, forKey: .excludedAppBundleIds) ?? ["com.apple.SecurityAgent"]
+        self.excludedAppBundleIds = try container.decodeIfPresent([String].self, forKey: .excludedAppBundleIds) ?? AppSettings.defaultExcludedAppBundleIds
         self.defaultDelimiterMode = try container.decodeIfPresent(String.self, forKey: .defaultDelimiterMode) ?? "immediate"
         self.defaultCaseSensitivity = try container.decodeIfPresent(String.self, forKey: .defaultCaseSensitivity) ?? "adaptCase"
         self.delimiters = try container.decodeIfPresent([String].self, forKey: .delimiters) ?? [" ", "\t", "\n", ",", ".", ";", ":", "!", "?", "/", "\\", "-", "(", ")", "[", "]", "{", "}"]
