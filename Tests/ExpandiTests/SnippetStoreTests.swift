@@ -81,3 +81,17 @@ final class UsageSaveBatchingTests: XCTestCase {
         XCTAssertEqual(reloaded.snippets.first?.usageCount, 5)
     }
 }
+
+@MainActor
+final class GroupDeletionTests: XCTestCase {
+    func testDeletingLastGroupKeepsSnippetsInAGroup() {
+        let store = TestSupport.makeStore()
+        store.startEmptyLibrary()
+        let only = store.groups[0]
+        store.addSnippet(Snippet(title: "a", abbreviation: ";a", content: "", groupId: only.id))
+        store.deleteGroup(id: only.id)
+        XCTAssertEqual(store.groups.count, 1)
+        XCTAssertNotEqual(store.groups[0].id, only.id)
+        XCTAssertEqual(store.snippets[0].groupId, store.groups[0].id)
+    }
+}
