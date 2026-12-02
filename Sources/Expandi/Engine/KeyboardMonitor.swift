@@ -81,6 +81,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
     // MARK: - Lifecycle
     
     public func start() {
+        if isMonitoring && eventTap != nil { return }
         logExpandi("KeyboardMonitor: start() invoked")
         isMonitoring = true
         checkAccessibilityPermissions()
@@ -293,6 +294,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
     // MARK: - NSEvent Fallback & Local Monitors
     
     private func startNSEventFallback() {
+        stopNSEventFallback()
         globalNSEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self = self else { return }
             if self.eventTap == nil {
@@ -309,6 +311,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
     }
     
     private func startLocalEventMonitor() {
+        stopLocalEventMonitor()
         localNSEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self = self else { return event }
             // If the global event tap didn't intercept within our own windows, process it here
