@@ -74,7 +74,7 @@ Snippets of type **Rich Text** are written in Markdown (`**bold**`, `*italic*`, 
 
 ### 4. Quick Search HUD Palette
 
-- Global shortcut (defaults to **⌥ Space** / Option + Space or **⇧⌘E**).
+- Global shortcut (defaults to **⌥ Space**; record any combination with ⌘, ⌥ or ⌃ in Settings → Hotkeys).
 - Spotlight / Raycast-style floating window centered on screen.
 - Instant fuzzy search across snippet titles, abbreviations, content, and tags.
 - Live snippet preview pane with syntax formatting.

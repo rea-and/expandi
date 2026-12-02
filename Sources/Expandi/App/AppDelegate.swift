@@ -469,8 +469,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         
         menu.addItem(NSMenuItem.separator())
         
-        let searchItem = NSMenuItem(title: "Quick Search Snippets...", action: #selector(handleSearchMenuClick), keyEquivalent: " ")
-        searchItem.keyEquivalentModifierMask = .option
+        let shortcut = HotkeyManager.displayString(for: SnippetStore.shared.settings.quickSearchHotkey)
+        let searchItem = NSMenuItem(title: "Quick Search Snippets (\(shortcut))...", action: #selector(handleSearchMenuClick), keyEquivalent: "")
         searchItem.target = self
         menu.addItem(searchItem)
         

@@ -26,3 +26,15 @@ final class HotkeyTests: XCTestCase {
         XCTAssertEqual(HotkeyManager.displayString(for: "Option+Space"), "⌥Space")
     }
 }
+
+final class ShortcutRecorderTests: XCTestCase {
+    func testBuildsShortcutFromKeyEvent() {
+        XCTAssertEqual(ShortcutRecorder.shortcutString(keyCode: kVK_ANSI_E, flags: [.command, .shift]), "Shift+Cmd+E")
+        XCTAssertEqual(ShortcutRecorder.shortcutString(keyCode: kVK_Space, flags: [.option]), "Option+Space")
+        XCTAssertEqual(ShortcutRecorder.shortcutString(keyCode: kVK_F5, flags: [.control]), "Ctrl+F5")
+        XCTAssertNil(ShortcutRecorder.shortcutString(keyCode: kVK_ANSI_E, flags: [.shift]), "Needs Cmd, Option or Ctrl")
+
+        let built = ShortcutRecorder.shortcutString(keyCode: kVK_ANSI_K, flags: [.command, .option])!
+        XCTAssertEqual(HotkeyManager.parseShortcut(built)?.keyCode, UInt32(kVK_ANSI_K))
+    }
+}
