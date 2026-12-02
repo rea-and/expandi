@@ -77,3 +77,15 @@ final class SnippetMatcherTests: XCTestCase {
         XCTAssertNil(type(";s", into: matcher([s], settings: settings)))
     }
 }
+
+final class DelimiterNormalizationTests: XCTestCase {
+    func testReturnAndEnterActAsNewlineDelimiter() {
+        let g = SnippetGroup(name: "G", prefix: "")
+        let s = Snippet(title: "r", abbreviation: ";r", content: "", groupId: g.id, delimiterMode: .afterDelimiter(keepDelimiter: true))
+        let m = SnippetMatcher(snippets: [s], groups: [g], settings: AppSettings())
+        for key in ["\r", "\u{3}"] {
+            let typed = SnippetMatcher.normalizeTyped(key)
+            XCTAssertEqual(m.match(buffer: ";r" + typed, lastTyped: typed, frontmostApp: nil)?.snippet.id, s.id, "key \(key.debugDescription)")
+        }
+    }
+}
