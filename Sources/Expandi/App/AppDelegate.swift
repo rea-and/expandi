@@ -92,6 +92,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
     private var mainWindowDelegate: MainWindowDelegate?
     
     private var statusItem: NSStatusItem?
+    private var statusRefreshTimer: Timer?
     private var quickSearchPanel: NSPanel?
     private var fillInPanel: NSPanel?
     private var targetAppBeforeHUD: NSRunningApplication?
@@ -367,17 +368,74 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
         guard SnippetStore.shared.settings.showMenuBarIcon else { return }
         
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        guard let button = statusItem?.button else { return }
+        guard statusItem?.button != nil else { return }
         
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        if let image = NSImage(systemSymbolName: "text.badge.star", accessibilityDescription: "Expandi")?.withSymbolConfiguration(config) {
-            image.isTemplate = true
-            button.image = image
-        } else {
-            button.title = "✦"
+        updateStatusIcon()
+        rebuildStatusBarMenu()
+        
+        // Secure input and permission changes happen outside Expandi, so poll them cheaply.
+        statusRefreshTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateStatusIcon() }
+        }
+    }
+    
+    // MARK: - Expansion Status
+    
+    enum ExpansionStatus: Equatable {
+        case active, paused, needsPermission, secureInput
+        
+        var menuTitle: String {
+            switch self {
+            case .active: return "● Expansion Active"
+            case .paused: return "○ Expansion Paused"
+            case .needsPermission: return "⚠︎ Accessibility Permission Needed"
+            case .secureInput: return "🔒 Paused: Secure Input Is On"
+            }
         }
         
-        rebuildStatusBarMenu()
+        var symbolName: String {
+            switch self {
+            case .active: return "text.badge.star"
+            case .paused: return "pause.circle"
+            case .needsPermission: return "exclamationmark.triangle"
+            case .secureInput: return "lock"
+            }
+        }
+        
+        var tooltip: String {
+            switch self {
+            case .active: return "Expandi: expansion active"
+            case .paused: return "Expandi: expansion paused"
+            case .needsPermission: return "Expandi needs Accessibility permission to expand snippets"
+            case .secureInput: return "A password field or app has Secure Keyboard Entry on, so Expandi can't expand right now"
+            }
+        }
+    }
+    
+    var currentExpansionStatus: ExpansionStatus {
+        if !SnippetStore.shared.settings.isExpansionEnabled { return .paused }
+        if !KeyboardMonitor.shared.checkAccessibilityPermissions() { return .needsPermission }
+        if KeyboardMonitor.isSecureInputActive { return .secureInput }
+        return .active
+    }
+    
+    private var lastShownStatus: ExpansionStatus?
+    
+    func updateStatusIcon() {
+        guard let button = statusItem?.button else { return }
+        let status = currentExpansionStatus
+        guard status != lastShownStatus else { return }
+        lastShownStatus = status
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        if let image = NSImage(systemSymbolName: status.symbolName, accessibilityDescription: status.tooltip)?.withSymbolConfiguration(config) {
+            image.isTemplate = true
+            button.image = image
+            button.title = ""
+        } else {
+            button.image = nil
+            button.title = "✦"
+        }
+        button.toolTip = status.tooltip
     }
     
     public func rebuildStatusBarMenu() {
@@ -387,7 +445,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
         let isEnabled = SnippetStore.shared.settings.isExpansionEnabled
         
         // Status indicator
-        let statusTitle = isEnabled ? "● Expansion Active" : "○ Expansion Paused"
+        let statusTitle = currentExpansionStatus.menuTitle
         let statusMenuItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
@@ -471,6 +529,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
     @objc private func toggleExpansion() {
         SnippetStore.shared.settings.isExpansionEnabled.toggle()
         SnippetStore.shared.saveSettings()
+        updateStatusIcon()
         rebuildStatusBarMenu()
     }
     
