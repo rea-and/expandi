@@ -200,43 +200,75 @@ public struct ImportExportView: View {
         openPanel.begin { response in
             guard response == .OK, let url = openPanel.url else { return }
             do {
+                var newGroups = store.groups
+                var newSnippets = store.snippets
+                let result: ImportResult
                 if url.pathExtension.lowercased() == "csv" {
                     let csvString = try String(contentsOf: url, encoding: .utf8)
-                    var existingGroups = store.groups
-                    var existingSnippets = store.snippets
-                    let result = Importer.shared.importCSV(
+                    result = Importer.shared.importCSV(
                         csvString: csvString,
-                        into: &existingGroups,
-                        existingSnippets: &existingSnippets,
+                        into: &newGroups,
+                        existingSnippets: &newSnippets,
                         resolutionMode: importResolution
                     )
-                    store.groups = existingGroups
-                    store.snippets = existingSnippets
-                    store.saveAll()
-                    
-                    self.isSuccess = true
-                    self.importStatusMessage = "Successfully imported \(result.snippetsImported) snippets and \(result.groupsImported) new groups."
                 } else {
                     let data = try Data(contentsOf: url)
-                    var existingGroups = store.groups
-                    var existingSnippets = store.snippets
-                    let result = try Importer.shared.importJSON(
+                    result = try Importer.shared.importJSON(
                         data: data,
-                        into: &existingGroups,
-                        existingSnippets: &existingSnippets,
+                        into: &newGroups,
+                        existingSnippets: &newSnippets,
                         resolutionMode: importResolution
                     )
-                    store.groups = existingGroups
-                    store.snippets = existingSnippets
-                    store.saveAll()
-                    
-                    self.isSuccess = true
-                    self.importStatusMessage = "Successfully imported \(result.snippetsImported) snippets and \(result.groupsImported) new groups."
                 }
+                
+                // Imported snippets that run code need explicit consent: typing their abbreviation executes it.
+                var skippedCode = 0
+                let risky = Importer.executableChanges(before: store.snippets, after: newSnippets)
+                if !risky.isEmpty {
+                    switch confirmExecutableImport(risky) {
+                    case .importAll:
+                        break
+                    case .skipCode:
+                        newSnippets = Importer.revertingChanges(risky, in: newSnippets, original: store.snippets)
+                        skippedCode = risky.count
+                    case .cancel:
+                        self.isSuccess = false
+                        self.importStatusMessage = "Import cancelled."
+                        return
+                    }
+                }
+                
+                store.groups = newGroups
+                store.snippets = newSnippets
+                store.saveAll()
+                
+                self.isSuccess = true
+                var message = "Successfully imported \(result.snippetsImported - skippedCode) snippets and \(result.groupsImported) new groups."
+                if skippedCode > 0 { message += " Skipped \(skippedCode) that run code." }
+                self.importStatusMessage = message
             } catch {
                 self.isSuccess = false
                 self.importStatusMessage = "Import failed: \(error.localizedDescription)"
             }
+        }
+    }
+    
+    private enum ExecutableImportChoice { case importAll, skipCode, cancel }
+    
+    private func confirmExecutableImport(_ snippets: [Snippet]) -> ExecutableImportChoice {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(snippets.count) imported snippet\(snippets.count == 1 ? "" : "s") can run code"
+        let listed = snippets.prefix(12).map { "• \($0.abbreviation) — \($0.title)" }.joined(separator: "\n")
+        let more = snippets.count > 12 ? "\n…and \(snippets.count - 12) more" : ""
+        alert.informativeText = "These snippets run shell commands or AppleScript on your Mac when their abbreviation is typed. Only import them if you trust where the file came from.\n\n\(listed)\(more)"
+        alert.addButton(withTitle: "Import Without Them")
+        alert.addButton(withTitle: "Import All")
+        alert.addButton(withTitle: "Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .skipCode
+        case .alertSecondButtonReturn: return .importAll
+        default: return .cancel
         }
     }
 }
