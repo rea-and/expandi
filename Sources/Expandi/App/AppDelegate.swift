@@ -625,17 +625,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
         
         targetAppBeforeHUD = NSWorkspace.shared.frontmostApplication
         
-        let panel = FocusablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 380),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.hasShadow = true
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
+        // Reuse one panel; only its SwiftUI content is rebuilt so the search starts fresh each time.
+        let panel: NSPanel
+        if let existing = quickSearchPanel {
+            panel = existing
+        } else {
+            panel = FocusablePanel(
+                contentRect: NSRect(x: 0, y: 0, width: 620, height: 380),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.isFloatingPanel = true
+            panel.level = .floating
+            panel.hasShadow = true
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.isReleasedWhenClosed = false
+        }
         panel.center()
         
         let quickSearchView = QuickSearchView(
