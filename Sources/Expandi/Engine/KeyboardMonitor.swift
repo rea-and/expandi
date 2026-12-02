@@ -238,7 +238,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
         }
         
         // Skip keystrokes synthesized by Expandi's text injector
-        if TextInjector.shared.isInjecting {
+        if TextInjector.isSynthetic(event) {
             return Unmanaged.passRetained(event)
         }
         
@@ -336,7 +336,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
     }
     
     private func processNSEvent(_ event: NSEvent) {
-        if TextInjector.shared.isInjecting { return }
+        if let cg = event.cgEvent, TextInjector.isSynthetic(cg) { return }
         if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) {
             clearBuffer()
             return
