@@ -26,7 +26,7 @@ public final class MacroEvaluator: Sendable {
         var seenIds = Set<String>()
         
         let pattern = #"\{\{(fill|multiline|datepicker|choice|opt):([^\}]+)\}\}"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+        guard let regex = Self.cachedRegex(pattern, options: []) else {
             return []
         }
         
@@ -68,8 +68,7 @@ public final class MacroEvaluator: Sendable {
                 let id = "date_\(label)"
                 if !seenIds.contains(id) {
                     seenIds.insert(id)
-                    let formatter = DateFormatter()
-                    formatter.dateFormat = format
+                    let formatter = Self.cachedFormatter(format: format)
                     let defaultStr = formatter.string(from: Date())
                     fields.append(FillInField(id: id, label: label, type: .datePicker, defaultValue: defaultStr, dateFormat: format))
                 }
@@ -180,7 +179,7 @@ public final class MacroEvaluator: Sendable {
         
         // 1. Nested snippets: {{snippet:abbreviation}}
         let nestedPattern = #"\{\{snippet:([^\}]+)\}\}"#
-        if let regex = try? NSRegularExpression(pattern: nestedPattern, options: []) {
+        if let regex = Self.cachedRegex(nestedPattern, options: []) {
             let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
             for match in matches.reversed() {
                 let abbr = (text as NSString).substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
@@ -201,7 +200,7 @@ public final class MacroEvaluator: Sendable {
         
         // 2. Shell execution: {{shell:command}}
         let shellPattern = #"\{\{shell:([^\}]+)\}\}"#
-        if let regex = try? NSRegularExpression(pattern: shellPattern, options: []) {
+        if let regex = Self.cachedRegex(shellPattern, options: []) {
             let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
             for match in matches.reversed() {
                 let cmd = (text as NSString).substring(with: match.range(at: 1))
@@ -212,7 +211,7 @@ public final class MacroEvaluator: Sendable {
         
         // 3. AppleScript execution: {{applescript:code}}
         let appleScriptPattern = #"\{\{applescript:([^\}]+)\}\}"#
-        if let regex = try? NSRegularExpression(pattern: appleScriptPattern, options: []) {
+        if let regex = Self.cachedRegex(appleScriptPattern, options: []) {
             let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
             for match in matches.reversed() {
                 let script = (text as NSString).substring(with: match.range(at: 1))
@@ -229,7 +228,7 @@ public final class MacroEvaluator: Sendable {
         
         // 5. Fill-Ins & Multiline & DatePicker & Choice & Opt
         let fillInPattern = #"\{\{(fill|multiline|datepicker|choice|opt):([^\}]+)\}\}"#
-        if let regex = try? NSRegularExpression(pattern: fillInPattern, options: []) {
+        if let regex = Self.cachedRegex(fillInPattern, options: []) {
             let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
             for match in matches.reversed() {
                 let kind = (text as NSString).substring(with: match.range(at: 1))
@@ -258,8 +257,7 @@ public final class MacroEvaluator: Sendable {
                     if let userVal = fillInValues["date_\(label)"] {
                         replacement = protect(userVal)
                     } else {
-                        let formatter = DateFormatter()
-                        formatter.dateFormat = format
+                        let formatter = Self.cachedFormatter(format: format)
                         replacement = formatter.string(from: Date())
                     }
                     
@@ -300,7 +298,7 @@ public final class MacroEvaluator: Sendable {
         
         // 7. Simulated Key Presses: {{key:tab}}, {{key:enter}}
         let keyPattern = #"\{\{key:([^\}]+)\}\}"#
-        if let regex = try? NSRegularExpression(pattern: keyPattern, options: []) {
+        if let regex = Self.cachedRegex(keyPattern, options: []) {
             let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
             for match in matches.reversed() {
                 let keyName = (text as NSString).substring(with: match.range(at: 1)).lowercased().trimmingCharacters(in: .whitespaces)
@@ -334,6 +332,46 @@ public final class MacroEvaluator: Sendable {
             cursorOffsetFromEnd: cursorOffsetFromEnd,
             keyPresses: keyPresses
         )
+    }
+    
+    // MARK: - Caches
+    
+    // NSRegularExpression and DateFormatter are expensive to create and safe to share for matching/formatting.
+    private static let cacheLock = NSLock()
+    nonisolated(unsafe) private static var regexCache: [String: NSRegularExpression] = [:]
+    nonisolated(unsafe) private static var formatterCache: [String: DateFormatter] = [:]
+    
+    static func cachedRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        let key = "\(options.rawValue)|\(pattern)"
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        if let hit = regexCache[key] { return hit }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        regexCache[key] = regex
+        return regex
+    }
+    
+    static func cachedFormatter(format: String) -> DateFormatter {
+        cachedFormatter(key: "f|" + format) { $0.dateFormat = format }
+    }
+    
+    static func cachedFormatter(dateStyle: DateFormatter.Style, timeStyle: DateFormatter.Style) -> DateFormatter {
+        cachedFormatter(key: "s|\(dateStyle.rawValue)|\(timeStyle.rawValue)") {
+            $0.dateStyle = dateStyle
+            $0.timeStyle = timeStyle
+        }
+    }
+    
+    private static func cachedFormatter(key: String, configure: (DateFormatter) -> Void) -> DateFormatter {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        if let hit = formatterCache[key] { return hit }
+        let formatter = DateFormatter()
+        // Follow locale and time zone changes without a restart
+        formatter.locale = .autoupdatingCurrent
+        formatter.timeZone = .autoupdatingCurrent
+        configure(formatter)
+        if formatterCache.count > 200 { formatterCache.removeAll() }
+        formatterCache[key] = formatter
+        return formatter
     }
     
     // MARK: - Protected values
@@ -384,29 +422,25 @@ public final class MacroEvaluator: Sendable {
         
         // Simple {{datetime}}
         if result.contains("{{datetime}}") {
-            let formatter = DateFormatter()
-            formatter.dateStyle = .medium
-            formatter.timeStyle = .short
+            let formatter = Self.cachedFormatter(dateStyle: .medium, timeStyle: .short)
             result = result.replacingOccurrences(of: "{{datetime}}", with: formatter.string(from: now))
         }
         
         // Date math offsets: {{date+7d}}, {{date-3d}}, {{date+1m}}, {{date+1y}}, {{date+2w}}, {{date+1bd}}
         let offsetSimplePattern = #"\{\{date([\+\-]\d+[a-z]+)\}\}"#
-        if let regex = try? NSRegularExpression(pattern: offsetSimplePattern, options: [.caseInsensitive]) {
+        if let regex = Self.cachedRegex(offsetSimplePattern, options: [.caseInsensitive]) {
             let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: (result as NSString).length))
             for match in matches.reversed() {
                 let offsetStr = (result as NSString).substring(with: match.range(at: 1))
                 let targetDate = applyDateOffset(offsetStr, to: now, calendar: calendar)
-                let formatter = DateFormatter()
-                formatter.dateStyle = .medium
-                formatter.timeStyle = .none
+                let formatter = Self.cachedFormatter(dateStyle: .medium, timeStyle: .none)
                 result = (result as NSString).replacingCharacters(in: match.range, with: formatter.string(from: targetDate))
             }
         }
         
         // Detailed date macro: {{date:...}}
         let datePattern = #"\{\{date(?::([^\}]+))?\}\}"#
-        if let regex = try? NSRegularExpression(pattern: datePattern, options: []) {
+        if let regex = Self.cachedRegex(datePattern, options: []) {
             let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: (result as NSString).length))
             for match in matches.reversed() {
                 var format = "yyyy-MM-dd"
@@ -434,8 +468,7 @@ public final class MacroEvaluator: Sendable {
                     }
                 }
                 
-                let formatter = DateFormatter()
-                formatter.dateFormat = format
+                let formatter = Self.cachedFormatter(format: format)
                 let formatted = formatter.string(from: targetDate)
                 result = (result as NSString).replacingCharacters(in: match.range, with: formatted)
             }
@@ -443,7 +476,7 @@ public final class MacroEvaluator: Sendable {
         
         // Time macro: {{time}} or {{time:format}}
         let timePattern = #"\{\{time(?::([^\}]+))?\}\}"#
-        if let regex = try? NSRegularExpression(pattern: timePattern, options: []) {
+        if let regex = Self.cachedRegex(timePattern, options: []) {
             let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: (result as NSString).length))
             for match in matches.reversed() {
                 var format = "h:mm a"
@@ -469,8 +502,7 @@ public final class MacroEvaluator: Sendable {
                         format = params
                     }
                 }
-                let formatter = DateFormatter()
-                formatter.dateFormat = format
+                let formatter = Self.cachedFormatter(format: format)
                 let formatted = formatter.string(from: targetDate)
                 result = (result as NSString).replacingCharacters(in: match.range, with: formatted)
             }
@@ -496,8 +528,7 @@ public final class MacroEvaluator: Sendable {
             ]
             for item in strftimeMap {
                 if result.contains(item.pattern) {
-                    let f = DateFormatter()
-                    f.dateFormat = item.dateFormat
+                    let f = Self.cachedFormatter(format: item.dateFormat)
                     result = result.replacingOccurrences(of: item.pattern, with: f.string(from: now))
                 }
             }
