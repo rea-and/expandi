@@ -25,6 +25,7 @@ public final class TextInjector: @unchecked Sendable {
     
     public func inject(
         text: String,
+        rtf: Data? = nil,
         backspaceCount: Int,
         cursorOffsetFromEnd: Int? = nil,
         keyPresses: [String] = [],
@@ -59,7 +60,7 @@ public final class TextInjector: @unchecked Sendable {
             usleep(useconds_t(max(delayMs * 3000, 35_000)))
             
             // 3. Paste the expansion text via pasteboard
-            self.pasteText(text: text, source: source, restoreAfterMs: clipboardRestoreDelayMs)
+            self.pasteText(text: text, rtf: rtf, source: source, restoreAfterMs: clipboardRestoreDelayMs)
             
             // 4. Handle cursor repositioning if {{cursor}} macro was present
             if let offset = cursorOffsetFromEnd, offset > 0 {
@@ -92,10 +93,10 @@ public final class TextInjector: @unchecked Sendable {
     
     // MARK: - Clipboard Paste Injection
     
-    private func pasteText(text: String, source: CGEventSource?, restoreAfterMs: Int) {
+    private func pasteText(text: String, rtf: Data?, source: CGEventSource?, restoreAfterMs: Int) {
         let pasteboard = NSPasteboard.general
         let snapshot = ClipboardSnapshot.capture(from: pasteboard)
-        let ourChangeCount = ClipboardSnapshot.writeTransient(text, to: pasteboard)
+        let ourChangeCount = ClipboardSnapshot.writeTransient(text, rtf: rtf, to: pasteboard)
         
         // Post Cmd+V sequence cleanly to hardware event stream
         postCmdV(source: source)
