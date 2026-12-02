@@ -65,6 +65,12 @@ When a snippet with dynamic fill-ins is triggered, Expandi presents a floating, 
 
 ---
 
+### Rich Text Snippets
+
+Snippets of type **Rich Text** are written in Markdown (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, `[link](https://…)`) or HTML (as produced by imports from other expanders). They are pasted as formatted text, with plain text as a fallback for apps that don't accept formatting.
+
+---
+
 ### 4. Quick Search HUD Palette
 
 - Global shortcut (defaults to **⌥ Space** / Option + Space or **⇧⌘E**).

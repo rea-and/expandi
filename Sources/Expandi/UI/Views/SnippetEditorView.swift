@@ -84,6 +84,12 @@ public struct SnippetEditorView: View {
                             }
                         }
                         .frame(width: 140)
+                        
+                        if snippet.type == .formatted {
+                            Text(verbatim: "Markdown (**bold**, *italic*, `code`, [link](url)) or HTML")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     
                     Spacer()

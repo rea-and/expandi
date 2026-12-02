@@ -575,10 +575,24 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
             if settings.playSoundOnExpansion {
                 SoundPlayer.shared.playExpansionSound(soundName: settings.soundName)
             }
+            var text = result.text
+            var rtf: Data? = nil
+            var cursorOffset = result.cursorOffsetFromEnd
+            if snippet.type == .formatted {
+                let rendered = RichText.render(markdown: result.text)
+                text = rendered.plain
+                rtf = rendered.rtf
+                if let offset = cursorOffset {
+                    // Count the cursor offset in rendered characters, not Markdown source characters
+                    cursorOffset = RichText.render(markdown: String(result.text.suffix(offset))).plain.count
+                }
+            }
+            let expandedLength = text.count
             TextInjector.shared.inject(
-                text: result.text,
+                text: text,
+                rtf: rtf,
                 backspaceCount: backspaceCount,
-                cursorOffsetFromEnd: result.cursorOffsetFromEnd,
+                cursorOffsetFromEnd: cursorOffset,
                 keyPresses: result.keyPresses,
                 delayMs: settings.expansionDelayMs,
                 clipboardRestoreDelayMs: settings.clipboardRestoreDelayMs
@@ -587,7 +601,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
                     SnippetStore.shared.recordSnippetUsage(
                         snippetId: snippet.id,
                         abbreviationLength: backspaceCount,
-                        expandedLength: result.text.count
+                        expandedLength: expandedLength
                     )
                     self?.rebuildStatusBarMenu()
                 }
