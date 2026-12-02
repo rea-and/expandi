@@ -54,3 +54,22 @@ final class ImportExportTests: XCTestCase {
         XCTAssertFalse(eval.text.contains("%filltext"))
     }
 }
+
+final class ImportReviewTests: XCTestCase {
+    func testExecutableChangesFindsNewAndOverwrittenCodeSnippets() {
+        let g = UUID()
+        let plain = Snippet(title: "P", abbreviation: ";p", content: "hi", groupId: g)
+        var overwritten = plain
+        overwritten.content = "{{shell:whoami}}"
+        let added = Snippet(title: "S", abbreviation: ";s", content: "echo", groupId: g, type: .shellScript)
+        let harmless = Snippet(title: "H", abbreviation: ";h", content: "x", groupId: g)
+
+        let after = [overwritten, added, harmless]
+        let risky = Importer.executableChanges(before: [plain], after: after)
+        XCTAssertEqual(Set(risky.map(\.abbreviation)), [";p", ";s"])
+
+        let reverted = Importer.revertingChanges(risky, in: after, original: [plain])
+        XCTAssertEqual(reverted.map(\.abbreviation), [";p", ";h"])
+        XCTAssertEqual(reverted.first?.content, "hi")
+    }
+}

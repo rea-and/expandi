@@ -23,6 +23,28 @@ public final class Importer: Sendable {
     
     public init() {}
     
+    // MARK: - Executable Content Review
+    
+    /// Snippets that an import added or changed and that run code when expanded.
+    public static func executableChanges(before: [Snippet], after: [Snippet]) -> [Snippet] {
+        let previous = Dictionary(before.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return after.filter { snippet in
+            guard snippet.containsExecutableCode else { return false }
+            guard let old = previous[snippet.id] else { return true }
+            return old.content != snippet.content || old.type != snippet.type
+        }
+    }
+    
+    /// Undoes the given import changes: new snippets are dropped, overwritten ones get their previous version back.
+    public static func revertingChanges(_ changes: [Snippet], in snippets: [Snippet], original: [Snippet]) -> [Snippet] {
+        let changedIds = Set(changes.map(\.id))
+        let previous = Dictionary(original.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return snippets.compactMap { snippet in
+            guard changedIds.contains(snippet.id) else { return snippet }
+            return previous[snippet.id]
+        }
+    }
+    
     // MARK: - JSON Import
     
     public func importJSON(
