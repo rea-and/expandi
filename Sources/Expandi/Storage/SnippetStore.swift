@@ -382,15 +382,17 @@ public final class SnippetStore: ObservableObject {
     
     public func deleteGroup(id: UUID) {
         // Move snippets to another group or delete them
-        let remainingGroups = groups.filter { $0.id != id }
-        if let fallbackGroup = remainingGroups.first {
-            for i in 0..<snippets.count {
-                if snippets[i].groupId == id {
-                    snippets[i].groupId = fallbackGroup.id
-                }
+        groups.removeAll { $0.id == id }
+        let hasSnippets = snippets.contains { $0.groupId == id }
+        // Deleting the last group must not leave its snippets pointing at nothing.
+        if groups.isEmpty && hasSnippets {
+            groups.append(SnippetGroup.emptyDefaultGroup)
+        }
+        if let fallbackGroup = groups.first {
+            for i in snippets.indices where snippets[i].groupId == id {
+                snippets[i].groupId = fallbackGroup.id
             }
         }
-        groups.removeAll { $0.id == id }
         saveGroups()
         saveSnippets()
     }
