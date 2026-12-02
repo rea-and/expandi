@@ -97,3 +97,32 @@ final class ScriptSafetyTests: XCTestCase {
         XCTAssertTrue(s.containsExecutableCode)
     }
 }
+
+final class MacroInjectionTests: XCTestCase {
+    let g = UUID()
+
+    func testFillInValueIsNotReinterpretedAsMacro() {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("expandi-inj-\(UUID().uuidString)")
+        let inner = Snippet(title: "In", abbreviation: ";in", content: "{{fill:Name}}", groupId: g)
+        let outer = Snippet(title: "Out", abbreviation: ";out", content: "A {{snippet:;in}} B", groupId: g)
+        let evil = "{{shell:touch \(marker.path)}}"
+        let res = MacroEvaluator.shared.evaluate(snippet: outer, fillInValues: ["fill_Name": evil], allSnippets: [inner, outer])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertEqual(res.text, "A \(evil) B")
+    }
+
+    func testValuesKeepLiteralMacroAndPercentText() {
+        let s = Snippet(title: "T", abbreviation: ";t", content: "{{fill:V}} {{key:tab}}", groupId: g)
+        let res = MacroEvaluator.shared.evaluate(snippet: s, fillInValues: ["fill_V": "{{key:return}} {{cursor}} 100%d {{date}}"])
+        XCTAssertEqual(res.text, "{{key:return}} {{cursor}} 100%d {{date}} ")
+        XCTAssertEqual(res.keyPresses, ["tab"])
+        XCTAssertNil(res.cursorOffsetFromEnd)
+    }
+
+    func testCursorAtStartWithCaseAdaptation() {
+        let s = Snippet(title: "T", abbreviation: ";hi", content: "{{cursor}}hello", groupId: g, caseSensitivity: .adaptCase)
+        let res = MacroEvaluator.shared.evaluate(snippet: s, typedTrigger: ";Hi")
+        XCTAssertEqual(res.text, "Hello")
+        XCTAssertEqual(res.cursorOffsetFromEnd, 5)
+    }
+}
