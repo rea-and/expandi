@@ -56,13 +56,9 @@ public struct SnippetEditorView: View {
         return store.snippets.first(where: { $0.id == id })
     }
     
-    private var abbreviationConflict: Bool {
-        guard let snippet = currentSnippet else { return false }
-        return store.snippets.contains {
-            $0.id != snippet.id &&
-            !$0.isDeleted &&
-            $0.abbreviation.caseInsensitiveCompare(snippet.abbreviation) == .orderedSame
-        }
+    private var abbreviationIssues: [AbbreviationIssue] {
+        guard let snippet = currentSnippet else { return [] }
+        return AbbreviationConflicts.issues(for: snippet, among: store.snippets, groups: store.groups)
     }
     
     public var body: some View {
@@ -394,10 +390,15 @@ public struct SnippetEditorView: View {
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                         .frame(maxWidth: 200)
                         
-                        if abbreviationConflict {
+                        if let issue = abbreviationIssues.first {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
-                                .help("Duplicate abbreviation in another snippet")
+                                .help(abbreviationIssues.map(\.message).joined(separator: "\n"))
+                            Text(issue.message)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.orange)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         
                         Picker("", selection: Binding(

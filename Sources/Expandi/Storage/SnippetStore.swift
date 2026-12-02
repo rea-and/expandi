@@ -314,7 +314,9 @@ public final class SnippetStore: ObservableObject {
         var duplicate = snippet
         duplicate.id = UUID()
         duplicate.title = "\(snippet.title) (Copy)"
-        duplicate.abbreviation = "\(snippet.abbreviation)2"
+        // Any extension of an immediate abbreviation (";sig2") could never fire, so the copy starts
+        // without one and the editor asks for a new abbreviation.
+        duplicate.abbreviation = ""
         duplicate.createdAt = Date()
         duplicate.updatedAt = Date()
         duplicate.usageCount = 0
