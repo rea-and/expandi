@@ -238,13 +238,18 @@ public struct ImportExportView: View {
                     }
                 }
                 
+                let previousIds = Set(store.snippets.map(\.id))
                 store.groups = newGroups
                 store.snippets = newSnippets
                 store.saveAll()
+                let conflicting = newSnippets.filter { !previousIds.contains($0.id) }.filter {
+                    !AbbreviationConflicts.issues(for: $0, among: newSnippets, groups: newGroups).isEmpty
+                }.count
                 
                 self.isSuccess = true
                 var message = "Successfully imported \(result.snippetsImported - skippedCode) snippets and \(result.groupsImported) new groups."
                 if skippedCode > 0 { message += " Skipped \(skippedCode) that run code." }
+                if conflicting > 0 { message += " \(conflicting) imported abbreviation\(conflicting == 1 ? "" : "s") clash with existing ones: look for the warning in the editor." }
                 self.importStatusMessage = message
             } catch {
                 self.isSuccess = false
