@@ -81,6 +81,7 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitorDelegate {
     public static private(set) var shared: AppDelegate?
+    static let showMainWindowNotification = Notification.Name("app.expandi.Expandi.showMainWindow")
     
     public private(set) var isTerminating = false
     private var isInitialLaunch = true
@@ -109,9 +110,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
         
         if let existingApp = otherInstances.first {
             logExpandi("Another instance of Expandi is already running (PID: \(existingApp.processIdentifier)). Terminating duplicate instance.")
+            // The running copy usually lives only in the menu bar, so activating it shows nothing:
+            // ask it to open its main window instead.
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.showMainWindowNotification, object: nil, userInfo: nil, deliverImmediately: true
+            )
             existingApp.activate()
             NSApp.terminate(nil)
             return
+        }
+        
+        DistributedNotificationCenter.default().addObserver(
+            forName: Self.showMainWindowNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.openMainWindow() }
         }
 
         ExpandiLog.removeLegacyLogFile()
