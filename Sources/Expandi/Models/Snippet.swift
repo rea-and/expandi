@@ -138,6 +138,27 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
         self.usageCount = usageCount
     }
     
+    /// Lenient decoding: missing keys fall back to defaults so older or newer files still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.abbreviation = try c.decodeIfPresent(String.self, forKey: .abbreviation) ?? ""
+        self.content = try c.decodeIfPresent(String.self, forKey: .content) ?? ""
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.groupId = try c.decodeIfPresent(UUID.self, forKey: .groupId) ?? UUID()
+        self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.type = (try? c.decodeIfPresent(SnippetType.self, forKey: .type)) ?? .plainText
+        self.delimiterMode = (try? c.decodeIfPresent(DelimiterMode.self, forKey: .delimiterMode)) ?? .immediate
+        self.caseSensitivity = (try? c.decodeIfPresent(CaseSensitivity.self, forKey: .caseSensitivity)) ?? .adaptCase
+        self.isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        self.isDeleted = try c.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? false
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        self.lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
+        self.usageCount = try c.decodeIfPresent(Int.self, forKey: .usageCount) ?? 0
+    }
+    
     /// Checks whether this snippet contains any dynamic fill-in fields that require user input
     public var hasFillIns: Bool {
         content.contains("{{fill:") ||

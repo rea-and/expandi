@@ -49,49 +49,80 @@ public final class SnippetStore: ObservableObject {
     
     // MARK: - Persistence
     
+    /// Files that existed but could not be read on the last load. They are moved aside, never overwritten.
+    @Published public private(set) var quarantinedFiles: [URL] = []
+    
+    public var backupsDirectory: URL { appSupportDir.appendingPathComponent("Backups", isDirectory: true) }
+    public let maxBackups = 14
+    
+    private enum LoadOutcome<T> {
+        case missing
+        case loaded(T)
+        case unreadable
+    }
+    
+    private func load<T: Decodable>(_ type: T.Type, from url: URL) -> LoadOutcome<T> {
+        guard fileManager.fileExists(atPath: url.path) else { return .missing }
+        do {
+            let data = try Data(contentsOf: url)
+            return .loaded(try JSONDecoder().decode(T.self, from: data))
+        } catch {
+            logExpandi("SnippetStore: could not read \(url.lastPathComponent): \(error)")
+            quarantine(url)
+            return .unreadable
+        }
+    }
+    
+    /// Moves an unreadable file aside so a later save can never overwrite the user's data.
+    private func quarantine(_ url: URL) {
+        let stamp = Self.timestampFormatter.string(from: Date())
+        let dest = url.deletingLastPathComponent()
+            .appendingPathComponent("\(url.lastPathComponent).unreadable-\(stamp)")
+        do {
+            try fileManager.moveItem(at: url, to: dest)
+            quarantinedFiles.append(dest)
+        } catch {
+            logExpandi("SnippetStore: failed to quarantine \(url.lastPathComponent): \(error)")
+        }
+    }
+    
+    private static let timestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
+    
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    
     public func loadData() {
-        // Load Settings
-        if let settingsData = try? Data(contentsOf: settingsURL),
-           let decodedSettings = try? JSONDecoder().decode(AppSettings.self, from: settingsData) {
-            self.settings = decodedSettings
-        } else {
+        quarantinedFiles = []
+        
+        switch load(AppSettings.self, from: settingsURL) {
+        case .loaded(let decoded): self.settings = decoded
+        case .missing, .unreadable:
             self.settings = AppSettings()
             saveSettings()
         }
         
-        // Load Stats
-        if let statsData = try? Data(contentsOf: statsURL),
-           let decodedStats = try? JSONDecoder().decode(ExpansionStats.self, from: statsData) {
-            self.stats = decodedStats
-        } else {
+        switch load(ExpansionStats.self, from: statsURL) {
+        case .loaded(let decoded): self.stats = decoded
+        case .missing, .unreadable:
             self.stats = ExpansionStats()
             saveStats()
         }
         
-        // Load Groups & Snippets
-        var loadedGroups: [SnippetGroup]? = nil
-        var loadedSnippets: [Snippet]? = nil
+        let groupsOutcome = load([SnippetGroup].self, from: groupsURL)
+        let snippetsOutcome = load([Snippet].self, from: snippetsURL)
         
-        if let groupsData = try? Data(contentsOf: groupsURL),
-           let decodedGroups = try? JSONDecoder().decode([SnippetGroup].self, from: groupsData) {
-            loadedGroups = decodedGroups
-        }
-        
-        if let snippetsData = try? Data(contentsOf: snippetsURL),
-           let decodedSnippets = try? JSONDecoder().decode([Snippet].self, from: snippetsData) {
-            loadedSnippets = decodedSnippets
-        }
-        
-        if let groups = loadedGroups, let snippets = loadedSnippets {
-            self.groups = groups
-            self.snippets = snippets
-            if (!groups.isEmpty || !snippets.isEmpty) && !self.settings.hasCompletedOnboarding {
-                self.settings.hasCompletedOnboarding = true
-                saveSettings()
-            }
-            syncKeyboardMonitorCache()
-        } else {
-            // First run: check if onboarding was already flagged
+        switch (groupsOutcome, snippetsOutcome) {
+        case (.missing, .missing):
+            // Genuine first run (or library deleted on purpose)
             if settings.hasCompletedOnboarding {
                 let defaults = DefaultSnippets.generateDefaultData()
                 self.groups = defaults.groups
@@ -103,7 +134,77 @@ public final class SnippetStore: ObservableObject {
                 self.snippets = []
                 syncKeyboardMonitorCache()
             }
+        default:
+            // Keep whatever could be read. Unreadable files were moved aside, so nothing is lost.
+            if case .loaded(let g) = groupsOutcome { self.groups = g } else { self.groups = [] }
+            if case .loaded(let sn) = snippetsOutcome { self.snippets = sn } else { self.snippets = [] }
+            if groups.isEmpty && !snippets.isEmpty {
+                // Snippets survived but their groups did not: give them a home again.
+                let fallback = SnippetGroup.emptyDefaultGroup
+                groups = [fallback]
+                for i in snippets.indices { snippets[i].groupId = fallback.id }
+            }
+            if (!groups.isEmpty || !snippets.isEmpty) && !self.settings.hasCompletedOnboarding {
+                self.settings.hasCompletedOnboarding = true
+                saveSettings()
+            }
+            if !quarantinedFiles.isEmpty {
+                saveGroups()
+                saveSnippets()
+            }
+            syncKeyboardMonitorCache()
         }
+        
+        backUpLibraryIfNeeded()
+    }
+    
+    // MARK: - Backups
+    
+    /// Writes one JSON backup of the library per day into Backups/ and keeps the most recent `maxBackups`.
+    public func backUpLibraryIfNeeded(now: Date = Date()) {
+        guard !snippets.isEmpty || !groups.isEmpty else { return }
+        let name = "library-\(Self.dayFormatter.string(from: now)).json"
+        let url = backupsDirectory.appendingPathComponent(name)
+        guard !fileManager.fileExists(atPath: url.path) else { return }
+        do {
+            try fileManager.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
+            let data = try Exporter.shared.exportJSON(groups: groups, snippets: snippets)
+            try data.write(to: url, options: .atomic)
+            pruneBackups()
+        } catch {
+            logExpandi("SnippetStore: backup failed: \(error)")
+        }
+    }
+    
+    public func listBackups() -> [URL] {
+        let files = (try? fileManager.contentsOfDirectory(at: backupsDirectory, includingPropertiesForKeys: nil)) ?? []
+        return files
+            .filter { $0.lastPathComponent.hasPrefix("library-") && $0.pathExtension == "json" }
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+    
+    private func pruneBackups() {
+        for old in listBackups().dropFirst(maxBackups) {
+            try? fileManager.removeItem(at: old)
+        }
+    }
+    
+    /// Replaces the current library with the contents of a backup. Today's state is backed up first.
+    public func restoreBackup(at url: URL) throws {
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let package = try decoder.decode(ExpandiPackage.self, from: data)
+        // Keep a copy of what is being replaced
+        let safety = backupsDirectory.appendingPathComponent("before-restore-\(Self.timestampFormatter.string(from: Date())).json")
+        try? fileManager.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
+        if let current = try? Exporter.shared.exportJSON(groups: groups, snippets: snippets) {
+            try? current.write(to: safety, options: .atomic)
+        }
+        self.groups = package.groups
+        self.snippets = package.snippets
+        saveGroups()
+        saveSnippets()
     }
     
     public func saveAll() {
@@ -127,7 +228,7 @@ public final class SnippetStore: ObservableObject {
             let data = try encoder.encode(groups)
             try data.write(to: groupsURL, options: .atomic)
         } catch {
-            print("Expandi: Failed to save groups: \(error)")
+            logExpandi("SnippetStore: failed to save groups: \(error)")
         }
     }
     
@@ -138,8 +239,9 @@ public final class SnippetStore: ObservableObject {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(snippets)
             try data.write(to: snippetsURL, options: .atomic)
+            backUpLibraryIfNeeded()
         } catch {
-            print("Expandi: Failed to save snippets: \(error)")
+            logExpandi("SnippetStore: failed to save snippets: \(error)")
         }
     }
     
@@ -151,7 +253,7 @@ public final class SnippetStore: ObservableObject {
             let data = try encoder.encode(settings)
             try data.write(to: settingsURL, options: .atomic)
         } catch {
-            print("Expandi: Failed to save settings: \(error)")
+            logExpandi("SnippetStore: failed to save settings: \(error)")
         }
     }
     
@@ -162,7 +264,7 @@ public final class SnippetStore: ObservableObject {
             let data = try encoder.encode(stats)
             try data.write(to: statsURL, options: .atomic)
         } catch {
-            print("Expandi: Failed to save stats: \(error)")
+            logExpandi("SnippetStore: failed to save stats: \(error)")
         }
     }
     
