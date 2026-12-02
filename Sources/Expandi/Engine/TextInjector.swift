@@ -29,6 +29,7 @@ public final class TextInjector: @unchecked Sendable {
         cursorOffsetFromEnd: Int? = nil,
         keyPresses: [String] = [],
         delayMs: Int = 10,
+        clipboardRestoreDelayMs: Int = 600,
         completion: (@Sendable () -> Void)? = nil
     ) {
         queue.async { [weak self] in
@@ -58,7 +59,7 @@ public final class TextInjector: @unchecked Sendable {
             usleep(useconds_t(max(delayMs * 3000, 35_000)))
             
             // 3. Paste the expansion text via pasteboard
-            self.pasteText(text: text, source: source, delayMs: delayMs)
+            self.pasteText(text: text, source: source, restoreAfterMs: clipboardRestoreDelayMs)
             
             // 4. Handle cursor repositioning if {{cursor}} macro was present
             if let offset = cursorOffsetFromEnd, offset > 0 {
@@ -91,7 +92,7 @@ public final class TextInjector: @unchecked Sendable {
     
     // MARK: - Clipboard Paste Injection
     
-    private func pasteText(text: String, source: CGEventSource?, delayMs: Int) {
+    private func pasteText(text: String, source: CGEventSource?, restoreAfterMs: Int) {
         let pasteboard = NSPasteboard.general
         let snapshot = ClipboardSnapshot.capture(from: pasteboard)
         let ourChangeCount = ClipboardSnapshot.writeTransient(text, to: pasteboard)
@@ -101,7 +102,7 @@ public final class TextInjector: @unchecked Sendable {
         
         // Restore the previous clipboard (every item and type) once the target app has read it,
         // unless something else has written to the clipboard in the meantime.
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.6) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(100, restoreAfterMs))) {
             if pasteboard.changeCount == ourChangeCount {
                 snapshot.restore(to: pasteboard)
             }

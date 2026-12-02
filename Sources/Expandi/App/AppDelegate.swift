@@ -580,7 +580,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
                 backspaceCount: backspaceCount,
                 cursorOffsetFromEnd: result.cursorOffsetFromEnd,
                 keyPresses: result.keyPresses,
-                delayMs: settings.expansionDelayMs
+                delayMs: settings.expansionDelayMs,
+                clipboardRestoreDelayMs: settings.clipboardRestoreDelayMs
             ) {
                 Task { @MainActor in
                     SnippetStore.shared.recordSnippetUsage(
