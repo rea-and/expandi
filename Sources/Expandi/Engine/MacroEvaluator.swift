@@ -508,33 +508,38 @@ public final class MacroEvaluator: Sendable {
             }
         }
         
-        // Support strftime date tokens fallback if present (%B, %d, %Y, %H, %M, etc.)
+        // strftime-style tokens (%B, %d, %Y, ...) in the snippet's own text. Hex-letter tokens followed by
+        // another hex digit are URL escapes ("%e2%80%99", "%A0"), not dates, and are left alone.
         if result.contains("%") {
-            let strftimeMap: [(pattern: String, dateFormat: String)] = [
-                ("%B", "MMMM"),
-                ("%b", "MMM"),
-                ("%A", "EEEE"),
-                ("%a", "EEE"),
-                ("%Y", "yyyy"),
-                ("%y", "yy"),
-                ("%m", "MM"),
-                ("%d", "dd"),
-                ("%e", "d"),
-                ("%H", "HH"),
-                ("%I", "hh"),
-                ("%M", "mm"),
-                ("%S", "ss"),
-                ("%p", "a")
-            ]
-            for item in strftimeMap {
-                if result.contains(item.pattern) {
-                    let f = Self.cachedFormatter(format: item.dateFormat)
-                    result = result.replacingOccurrences(of: item.pattern, with: f.string(from: now))
-                }
-            }
+            result = Self.replaceStrftimeTokens(in: result, date: now)
         }
         
         return result
+    }
+    
+    private static let strftimeMap: [Character: String] = [
+        "B": "MMMM", "b": "MMM", "A": "EEEE", "a": "EEE", "Y": "yyyy", "y": "yy", "m": "MM",
+        "d": "dd", "e": "d", "H": "HH", "I": "hh", "M": "mm", "S": "ss", "p": "a"
+    ]
+    
+    static func replaceStrftimeTokens(in text: String, date: Date) -> String {
+        guard let regex = cachedRegex(#"(?<!%)%(?:([YymHIMSp])|([BbAade])(?![0-9A-Fa-f]))"#) else { return text }
+        let ns = text as NSString
+        var out = ""
+        var last = 0
+        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+            let groupRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            let letter = Character(ns.substring(with: groupRange))
+            if let format = strftimeMap[letter] {
+                out += cachedFormatter(format: format).string(from: date)
+            } else {
+                out += ns.substring(with: match.range)
+            }
+            last = match.range.location + match.range.length
+        }
+        out += ns.substring(from: last)
+        return out
     }
     
     public static func normalizeDateFormat(_ format: String) -> String {

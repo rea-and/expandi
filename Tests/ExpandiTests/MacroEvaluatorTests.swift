@@ -144,3 +144,18 @@ final class ShellExecutionTests: XCTestCase {
         XCTAssertEqual(MacroEvaluator.shared.executeShellCommand("cat; echo done"), "done")
     }
 }
+
+final class StrftimeTests: XCTestCase {
+    func testURLEscapesAreLeftAlone() {
+        let url = "https://x.test/it%e2%80%99s?q=a%20b&c=%A0"
+        let s = Snippet(title: "u", abbreviation: ";u", content: url, groupId: UUID())
+        XCTAssertEqual(MacroEvaluator.shared.evaluate(snippet: s).text, url)
+    }
+
+    func testStrftimeTokensStillWork() {
+        let date = Date()
+        let out = MacroEvaluator.replaceStrftimeTokens(in: "%Y-%m-%d %B", date: date)
+        XCTAssertEqual(out, TestSupport.formatted(date, "yyyy-MM-dd MMMM"))
+        XCTAssertEqual(MacroEvaluator.replaceStrftimeTokens(in: "100%% done", date: date), "100%% done")
+    }
+}
