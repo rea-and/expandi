@@ -104,8 +104,9 @@ public final class TextInjector: @unchecked Sendable {
         // Restore the previous clipboard (every item and type) once the target app has read it,
         // unless something else has written to the clipboard in the meantime.
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(100, restoreAfterMs))) {
-            if pasteboard.changeCount == ourChangeCount {
-                snapshot.restore(to: pasteboard)
+            let general = NSPasteboard.general
+            if general.changeCount == ourChangeCount {
+                snapshot.restore(to: general)
             }
         }
     }
