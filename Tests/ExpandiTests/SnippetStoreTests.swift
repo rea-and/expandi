@@ -95,3 +95,27 @@ final class GroupDeletionTests: XCTestCase {
         XCTAssertEqual(store.snippets[0].groupId, store.groups[0].id)
     }
 }
+
+@MainActor
+final class FillInMemoryTests: XCTestCase {
+    func testRemembersNonDateValuesAcrossReload() {
+        let dir = TestSupport.makeTempDirectory()
+        let store = TestSupport.makeStore(in: dir)
+        let id = UUID()
+        store.rememberFillInValues(["fill_Name": "Sarah", "date_When": "2026-01-01"], for: id)
+        let reloaded = TestSupport.makeStore(in: dir)
+        XCTAssertEqual(reloaded.lastFillInValues(for: id), ["fill_Name": "Sarah"])
+
+        reloaded.clearFillInHistory()
+        XCTAssertEqual(reloaded.lastFillInValues(for: id), [:])
+    }
+
+    func testDisabledSettingRemembersNothing() {
+        let store = TestSupport.makeStore()
+        store.settings.rememberFillInValues = false
+        let id = UUID()
+        store.rememberFillInValues(["fill_Name": "x"], for: id)
+        store.settings.rememberFillInValues = true
+        XCTAssertEqual(store.lastFillInValues(for: id), [:])
+    }
+}

@@ -13,6 +13,7 @@ public struct FillInDialogView: View {
     public init(
         snippet: Snippet,
         allSnippets: [Snippet],
+        rememberedValues: [String: String] = [:],
         onConfirm: @escaping ([String: String]) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -28,7 +29,10 @@ public struct FillInDialogView: View {
         var initialDates: [String: Date] = [:]
         
         for f in extracted {
-            initialValues[f.id] = f.defaultValue
+            var remembered = rememberedValues[f.id]
+            // A remembered choice only counts if the snippet still offers it
+            if f.type == .choice, let r = remembered, !f.options.contains(r) { remembered = nil }
+            initialValues[f.id] = remembered ?? f.defaultValue
             if f.type == .datePicker {
                 initialDates[f.id] = Date()
             }
