@@ -101,6 +101,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
     }
     
     public func applicationDidFinishLaunching(_ notification: Notification) {
+        // Enforce single instance to prevent duplicate event tap handlers
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let bundleID = Bundle.main.bundleIdentifier ?? "app.expandi.Expandi"
+        let otherInstances = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != myPID }
+        
+        if let existingApp = otherInstances.first {
+            logExpandi("Another instance of Expandi is already running (PID: \(existingApp.processIdentifier)). Terminating duplicate instance.")
+            existingApp.activate()
+            NSApp.terminate(nil)
+            return
+        }
+
         let settings = SnippetStore.shared.settings
         if settings.hideFromDockWhenClosed {
             isInitialStartupHidden = true
