@@ -333,6 +333,21 @@ public struct SettingsView: View {
             .font(.system(size: 12))
             .help("When on, “btw” won't expand inside “abtw”.")
             
+            HStack {
+                Toggle("Remember the last values typed into fill-in forms", isOn: Binding(
+                    get: { store.settings.rememberFillInValues },
+                    set: {
+                        store.settings.rememberFillInValues = $0
+                        store.saveSettings()
+                        if !$0 { store.clearFillInHistory() }
+                    }
+                ))
+                .font(.system(size: 12))
+                Spacer()
+                Button("Forget Values") { store.clearFillInHistory() }
+                    .controlSize(.small)
+            }
+            
             Text("Default Behavior for New Snippets")
                 .font(.system(size: 13, weight: .semibold))
             

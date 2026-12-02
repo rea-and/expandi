@@ -852,8 +852,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let dialogView = FillInDialogView(
             snippet: snippet,
             allSnippets: SnippetStore.shared.snippets,
+            rememberedValues: SnippetStore.shared.lastFillInValues(for: snippet.id),
             onConfirm: { [weak self, weak panel] fillInValues in
                 panel?.orderOut(nil)
+                SnippetStore.shared.rememberFillInValues(fillInValues, for: snippet.id)
                 previousApp?.activate()
                 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {

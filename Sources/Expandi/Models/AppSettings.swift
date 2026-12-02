@@ -47,6 +47,8 @@ public struct AppSettings: Codable, Sendable {
     public var backspaceUndoesExpansion: Bool
     /// Only expand when the abbreviation starts a word ("btw" won't fire inside "abtw").
     public var requireWordStart: Bool
+    /// Pre-fill fill-in forms with the values used last time for the same snippet.
+    public var rememberFillInValues: Bool
     public var quickSearchHotkey: String
     public var showMenuBarIcon: Bool
     public var showDockIcon: Bool
@@ -67,6 +69,7 @@ public struct AppSettings: Codable, Sendable {
         clipboardRestoreDelayMs: Int = 600,
         backspaceUndoesExpansion: Bool = true,
         requireWordStart: Bool = false,
+        rememberFillInValues: Bool = true,
         quickSearchHotkey: String = "Option+Space",
         showMenuBarIcon: Bool = true,
         showDockIcon: Bool = true,
@@ -86,6 +89,7 @@ public struct AppSettings: Codable, Sendable {
         self.clipboardRestoreDelayMs = clipboardRestoreDelayMs
         self.backspaceUndoesExpansion = backspaceUndoesExpansion
         self.requireWordStart = requireWordStart
+        self.rememberFillInValues = rememberFillInValues
         self.quickSearchHotkey = quickSearchHotkey
         self.showMenuBarIcon = showMenuBarIcon
         self.showDockIcon = showDockIcon
@@ -108,6 +112,7 @@ public struct AppSettings: Codable, Sendable {
         self.clipboardRestoreDelayMs = try container.decodeIfPresent(Int.self, forKey: .clipboardRestoreDelayMs) ?? 600
         self.backspaceUndoesExpansion = try container.decodeIfPresent(Bool.self, forKey: .backspaceUndoesExpansion) ?? true
         self.requireWordStart = try container.decodeIfPresent(Bool.self, forKey: .requireWordStart) ?? false
+        self.rememberFillInValues = try container.decodeIfPresent(Bool.self, forKey: .rememberFillInValues) ?? true
         self.quickSearchHotkey = try container.decodeIfPresent(String.self, forKey: .quickSearchHotkey) ?? "Option+Space"
         self.showMenuBarIcon = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
         self.showDockIcon = try container.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? true

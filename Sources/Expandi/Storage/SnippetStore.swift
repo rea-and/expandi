@@ -16,6 +16,9 @@ public final class SnippetStore: ObservableObject {
     private let groupsURL: URL
     private let settingsURL: URL
     private let statsURL: URL
+    private let fillInHistoryURL: URL
+    /// Last values typed into each snippet's fill-in fields: snippet id → field id → value.
+    private var fillInHistory: [String: [String: String]] = [:]
     /// When false, the store never pushes its data into the global KeyboardMonitor (used by tests).
     private let syncsKeyboardMonitor: Bool
     
@@ -36,6 +39,7 @@ public final class SnippetStore: ObservableObject {
         self.groupsURL = appSupportDir.appendingPathComponent("groups.json")
         self.settingsURL = appSupportDir.appendingPathComponent("settings.json")
         self.statsURL = appSupportDir.appendingPathComponent("stats.json")
+        self.fillInHistoryURL = appSupportDir.appendingPathComponent("fillin-history.json")
         
         createDirectoryIfNeeded()
         loadData()
@@ -115,6 +119,10 @@ public final class SnippetStore: ObservableObject {
         case .missing, .unreadable:
             self.stats = ExpansionStats()
             saveStats()
+        }
+        
+        if case .loaded(let history) = load([String: [String: String]].self, from: fillInHistoryURL) {
+            fillInHistory = history
         }
         
         let groupsOutcome = load([SnippetGroup].self, from: groupsURL)
@@ -364,6 +372,36 @@ public final class SnippetStore: ObservableObject {
         pendingUsageSave = nil
         saveSnippets()
         saveStats()
+    }
+    
+    // MARK: - Fill-in Memory
+    
+    public func lastFillInValues(for snippetId: UUID) -> [String: String] {
+        guard settings.rememberFillInValues else { return [:] }
+        return fillInHistory[snippetId.uuidString] ?? [:]
+    }
+    
+    /// Remembers typed values. Date fields are skipped: their natural default is today.
+    public func rememberFillInValues(_ values: [String: String], for snippetId: UUID) {
+        guard settings.rememberFillInValues else { return }
+        let kept = values.filter { !$0.key.hasPrefix("date_") }
+        guard !kept.isEmpty else { return }
+        fillInHistory[snippetId.uuidString] = kept
+        saveFillInHistory()
+    }
+    
+    public func clearFillInHistory() {
+        fillInHistory = [:]
+        try? fileManager.removeItem(at: fillInHistoryURL)
+    }
+    
+    private func saveFillInHistory() {
+        do {
+            let data = try JSONEncoder().encode(fillInHistory)
+            try data.write(to: fillInHistoryURL, options: [.atomic, .completeFileProtection])
+        } catch {
+            logExpandiError("SnippetStore: failed to save fill-in history: \(error)")
+        }
     }
     
     // MARK: - Group Management
