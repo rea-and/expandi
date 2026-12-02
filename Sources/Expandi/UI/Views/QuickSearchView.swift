@@ -149,7 +149,8 @@ public struct QuickSearchView: View {
                             
                             let evaluated = MacroEvaluator.shared.evaluate(
                                 snippet: selected,
-                                allSnippets: store.snippets
+                                allSnippets: store.snippets,
+                                allowScripts: false
                             )
                             
                             ScrollView {

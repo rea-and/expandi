@@ -168,6 +168,12 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
         content.contains("{{opt:")
     }
     
+    /// True when expanding this snippet runs a shell command or AppleScript.
+    public var containsExecutableCode: Bool {
+        type == .shellScript || type == .appleScript ||
+        content.contains("{{shell:") || content.contains("{{applescript:")
+    }
+    
     /// Returns the trigger abbreviation including group prefix if any
     public func effectiveAbbreviation(withGroupPrefix prefix: String) -> String {
         if abbreviation.hasPrefix(prefix) {

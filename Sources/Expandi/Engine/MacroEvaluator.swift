@@ -146,6 +146,7 @@ public final class MacroEvaluator: Sendable {
         fillInValues: [String: String] = [:],
         allSnippets: [Snippet] = [],
         typedTrigger: String? = nil,
+        allowScripts: Bool = true,
         depth: Int = 0
     ) -> MacroEvaluationResult {
         guard depth < 6 else {
@@ -153,9 +154,11 @@ public final class MacroEvaluator: Sendable {
         }
         
         if snippet.type == .shellScript {
+            guard allowScripts else { return MacroEvaluationResult(text: Self.scriptPlaceholder(kind: "shell", code: snippet.content)) }
             let output = executeShellCommand(snippet.content)
             return MacroEvaluationResult(text: output)
         } else if snippet.type == .appleScript {
+            guard allowScripts else { return MacroEvaluationResult(text: Self.scriptPlaceholder(kind: "AppleScript", code: snippet.content)) }
             let output = executeAppleScript(snippet.content)
             return MacroEvaluationResult(text: output)
         }
@@ -174,6 +177,7 @@ public final class MacroEvaluator: Sendable {
                         snippet: targetSnippet,
                         fillInValues: fillInValues,
                         allSnippets: allSnippets,
+                        allowScripts: allowScripts,
                         depth: depth + 1
                     )
                     text = (text as NSString).replacingCharacters(in: match.range, with: evaluatedTarget.text)
@@ -189,7 +193,7 @@ public final class MacroEvaluator: Sendable {
             let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
             for match in matches.reversed() {
                 let cmd = (text as NSString).substring(with: match.range(at: 1))
-                let output = executeShellCommand(cmd)
+                let output = allowScripts ? executeShellCommand(cmd) : Self.scriptPlaceholder(kind: "shell", code: cmd)
                 text = (text as NSString).replacingCharacters(in: match.range, with: output)
             }
         }
@@ -200,7 +204,7 @@ public final class MacroEvaluator: Sendable {
             let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
             for match in matches.reversed() {
                 let script = (text as NSString).substring(with: match.range(at: 1))
-                let output = executeAppleScript(script)
+                let output = allowScripts ? executeAppleScript(script) : Self.scriptPlaceholder(kind: "AppleScript", code: script)
                 text = (text as NSString).replacingCharacters(in: match.range, with: output)
             }
         }
@@ -311,6 +315,13 @@ public final class MacroEvaluator: Sendable {
             cursorOffsetFromEnd: cursorOffsetFromEnd,
             keyPresses: keyPresses
         )
+    }
+    
+    /// Shown in previews instead of running code. Scripts only run on a real expansion.
+    public static func scriptPlaceholder(kind: String, code: String) -> String {
+        let firstLine = code.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        let short = firstLine.count > 60 ? String(firstLine.prefix(60)) + "…" : firstLine
+        return "[\(kind): \(short)]"
     }
     
     // MARK: - Date Macro Evaluation
