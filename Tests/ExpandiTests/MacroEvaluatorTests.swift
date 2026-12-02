@@ -75,3 +75,25 @@ final class MacroEvaluatorTests: XCTestCase {
         XCTAssertEqual(evaluator.evaluate(snippet: s, typedTrigger: ";ALPHA").text, "ALPHA BETA")
     }
 }
+
+final class ScriptSafetyTests: XCTestCase {
+    func testPreviewDoesNotRunShellMacros() throws {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("expandi-preview-\(UUID().uuidString)")
+        let s = Snippet(title: "T", abbreviation: ";t", content: "x {{shell:touch \(marker.path)}} y", groupId: UUID())
+        let res = MacroEvaluator.shared.evaluate(snippet: s, allowScripts: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(res.text.hasPrefix("x [shell: touch"), res.text)
+
+        _ = MacroEvaluator.shared.evaluate(snippet: s, allowScripts: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+        try? FileManager.default.removeItem(at: marker)
+    }
+
+    func testPreviewDoesNotRunShellSnippetType() {
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("expandi-preview-\(UUID().uuidString)")
+        let s = Snippet(title: "T", abbreviation: ";t", content: "touch \(marker.path)", groupId: UUID(), type: .shellScript)
+        _ = MacroEvaluator.shared.evaluate(snippet: s, allowScripts: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(s.containsExecutableCode)
+    }
+}

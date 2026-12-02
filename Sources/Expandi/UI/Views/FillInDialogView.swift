@@ -51,7 +51,8 @@ public struct FillInDialogView: View {
         let result = MacroEvaluator.shared.evaluate(
             snippet: snippet,
             fillInValues: currentMap,
-            allSnippets: allSnippets
+            allSnippets: allSnippets,
+            allowScripts: false
         )
         return result.text
     }

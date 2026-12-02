@@ -7,6 +7,8 @@ public struct SnippetEditorView: View {
     @State private var bottomTab: BottomTab = .preview
     @State private var testInput: String = ""
     @State private var tagInput: String = ""
+    /// Output of an explicit "Run Scripts" preview, valid only for the exact content it was run on.
+    @State private var scriptPreview: (content: String, text: String)? = nil
     
     enum ActiveEditorSheet: Identifiable {
         case fillIn(FillInInsertType)
@@ -480,12 +482,37 @@ public struct SnippetEditorView: View {
                     Group {
                         switch bottomTab {
                         case .preview:
-                            let evaluated = MacroEvaluator.shared.evaluate(
-                                snippet: snippet,
-                                allSnippets: store.snippets
-                            )
+                            let runsCode = snippet.containsExecutableCode
+                            let previewText: String = {
+                                if let ran = scriptPreview, ran.content == snippet.content { return ran.text }
+                                return MacroEvaluator.shared.evaluate(
+                                    snippet: snippet,
+                                    allSnippets: store.snippets,
+                                    allowScripts: false
+                                ).text
+                            }()
+                            if runsCode {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.shield")
+                                        .foregroundStyle(.orange)
+                                    Text("This snippet runs code. The preview shows placeholders until you run it.")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Run Scripts") {
+                                        let text = MacroEvaluator.shared.evaluate(
+                                            snippet: snippet,
+                                            allSnippets: store.snippets
+                                        ).text
+                                        scriptPreview = (snippet.content, text)
+                                    }
+                                    .controlSize(.small)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.top, 8)
+                            }
                             ScrollView {
-                                Text(evaluated.text.isEmpty ? "(Empty output)" : evaluated.text)
+                                Text(previewText.isEmpty ? "(Empty output)" : previewText)
                                     .font(.system(size: 12, design: .monospaced))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .textSelection(.enabled)
