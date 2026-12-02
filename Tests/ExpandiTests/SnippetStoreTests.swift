@@ -60,3 +60,24 @@ final class SettingsDefaultsTests: XCTestCase {
         XCTAssertFalse(decoded.launchAtLogin)
     }
 }
+
+@MainActor
+final class UsageSaveBatchingTests: XCTestCase {
+    func testUsageIsBatchedAndFlushed() throws {
+        let dir = TestSupport.makeTempDirectory()
+        let store = TestSupport.makeStore(in: dir)
+        store.startEmptyLibrary()
+        let s = Snippet(title: "a", abbreviation: ";a", content: "abc", groupId: store.groups[0].id)
+        store.addSnippet(s)
+
+        for _ in 0..<5 { store.recordSnippetUsage(snippetId: s.id, abbreviationLength: 2, expandedLength: 3) }
+        XCTAssertTrue(store.hasPendingSaves)
+        XCTAssertEqual(TestSupport.makeStore(in: dir).stats.totalExpansions, 0, "Not written yet")
+
+        store.flushPendingSaves()
+        XCTAssertFalse(store.hasPendingSaves)
+        let reloaded = TestSupport.makeStore(in: dir)
+        XCTAssertEqual(reloaded.stats.totalExpansions, 5)
+        XCTAssertEqual(reloaded.snippets.first?.usageCount, 5)
+    }
+}

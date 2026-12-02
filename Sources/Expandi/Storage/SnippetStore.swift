@@ -335,9 +335,33 @@ public final class SnippetStore: ObservableObject {
                 abbreviationLength: abbreviationLength,
                 expandedLength: expandedLength
             )
-            saveSnippets()
-            saveStats()
+            scheduleUsageSave()
         }
+    }
+    
+    // Usage counters change on every expansion; write them in batches instead of rewriting
+    // snippets.json and stats.json each time.
+    private var pendingUsageSave: DispatchWorkItem?
+    public var usageSaveDelay: TimeInterval = 3
+    
+    public var hasPendingSaves: Bool { pendingUsageSave != nil }
+    
+    private func scheduleUsageSave() {
+        guard pendingUsageSave == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.flushPendingSaves() }
+        }
+        pendingUsageSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + usageSaveDelay, execute: work)
+    }
+    
+    /// Writes any batched usage changes now. Called on quit.
+    public func flushPendingSaves() {
+        guard let work = pendingUsageSave else { return }
+        work.cancel()
+        pendingUsageSave = nil
+        saveSnippets()
+        saveStats()
     }
     
     // MARK: - Group Management

@@ -236,6 +236,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
     
     public func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
+        SnippetStore.shared.flushPendingSaves()
     }
     
     // MARK: - Dock & Window Visibility
