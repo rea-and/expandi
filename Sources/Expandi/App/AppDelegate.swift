@@ -79,7 +79,7 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
 }
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitorDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, KeyboardMonitorDelegate {
     public static private(set) var shared: AppDelegate?
     static let showMainWindowNotification = Notification.Name("app.expandi.Expandi.showMainWindow")
     
@@ -440,8 +440,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
     
     public func rebuildStatusBarMenu() {
         guard let statusItem = statusItem else { return }
-        
-        let menu = NSMenu(title: "Expandi")
+        let menu = statusItem.menu ?? NSMenu(title: "Expandi")
+        menu.delegate = self
+        populateStatusMenu(menu)
+        statusItem.menu = menu
+    }
+    
+    /// Rebuilt every time the menu opens, so status, recents and the current app are always fresh.
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        populateStatusMenu(menu)
+    }
+    
+    private func populateStatusMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
         let isEnabled = SnippetStore.shared.settings.isExpansionEnabled
         
         // Status indicator
@@ -465,6 +477,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
         let openItem = NSMenuItem(title: "Open Expandi...", action: #selector(openMainWindow), keyEquivalent: "o")
         openItem.target = self
         menu.addItem(openItem)
+        
+        // Per-app switch for the app the user is working in (menu bar menus don't change the frontmost app)
+        if let app = NSWorkspace.shared.frontmostApplication,
+           let bundleId = app.bundleIdentifier,
+           bundleId != Bundle.main.bundleIdentifier {
+            let name = app.localizedName ?? bundleId
+            let excluded = SnippetStore.shared.settings.excludedAppBundleIds.contains(bundleId)
+            let item = NSMenuItem(
+                title: excluded ? "Enable Expandi in \(name)" : "Disable Expandi in \(name)",
+                action: #selector(toggleExclusionForApp(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = bundleId
+            item.target = self
+            menu.addItem(item)
+        }
         
         menu.addItem(NSMenuItem.separator())
         
@@ -517,8 +545,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
         let quitItem = NSMenuItem(title: "Quit Expandi", action: #selector(handleQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
-        
-        statusItem.menu = menu
+    }
+    
+    @objc private func toggleExclusionForApp(_ sender: NSMenuItem) {
+        guard let bundleId = sender.representedObject as? String else { return }
+        let store = SnippetStore.shared
+        if let index = store.settings.excludedAppBundleIds.firstIndex(of: bundleId) {
+            store.settings.excludedAppBundleIds.remove(at: index)
+        } else {
+            store.settings.excludedAppBundleIds.append(bundleId)
+        }
+        store.saveSettings()
     }
     
     @objc public func handleQuit() {
