@@ -94,6 +94,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     private var statusItem: NSStatusItem?
     private var statusRefreshTimer: Timer?
     private var quickSearchPanel: NSPanel?
+    private let quickSearchModel = QuickSearchModel()
+    private var quickSearchKeyMonitor: Any?
     private var fillInPanel: NSPanel?
     private var targetAppBeforeHUD: NSRunningApplication?
     
@@ -774,7 +776,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     
     public func toggleQuickSearchHUD() {
         if let panel = quickSearchPanel, panel.isVisible {
-            panel.orderOut(nil)
+            closeQuickSearch()
             return
         }
         
@@ -800,21 +802,87 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
         panel.center()
         
-        let quickSearchView = QuickSearchView(
-            onSelectSnippet: { [weak self] snippet in
-                self?.quickSearchPanel?.orderOut(nil)
-                self?.insertSnippetFromHUD(snippet)
-            },
-            onCancel: { [weak self] in
-                self?.quickSearchPanel?.orderOut(nil)
-            }
-        )
-        
-        panel.contentView = NSHostingView(rootView: quickSearchView)
-        self.quickSearchPanel = panel
+        quickSearchModel.reset()
+        if quickSearchPanel == nil {
+            let quickSearchView = QuickSearchView(
+                model: quickSearchModel,
+                onSelectSnippet: { [weak self] snippet in
+                    self?.closeQuickSearch()
+                    self?.insertSnippetFromHUD(snippet)
+                },
+                onCancel: { [weak self] in
+                    self?.closeQuickSearch()
+                }
+            )
+            panel.contentView = NSHostingView(rootView: quickSearchView)
+            self.quickSearchPanel = panel
+        }
+        installQuickSearchKeys()
         
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+    
+    private func closeQuickSearch() {
+        quickSearchPanel?.orderOut(nil)
+        if let monitor = quickSearchKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            quickSearchKeyMonitor = nil
+        }
+    }
+    
+    /// ↑/↓ move the selection, ⎋ closes, ⌘C copies — even while the search field has focus.
+    private func installQuickSearchKeys() {
+        guard quickSearchKeyMonitor == nil else { return }
+        quickSearchKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            // Local monitors run on the main thread
+            nonisolated(unsafe) let event = event
+            let consumed = MainActor.assumeIsolated { () -> Bool in
+                guard let self, let panel = self.quickSearchPanel, event.window === panel else { return false }
+                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                switch Int(event.keyCode) {
+                case 125: self.quickSearchModel.moveSelection(by: 1)   // down
+                case 126: self.quickSearchModel.moveSelection(by: -1)  // up
+                case 53: self.closeQuickSearch()                       // esc
+                case 8 where mods == .command:                         // ⌘C
+                    if let snippet = self.quickSearchModel.selected {
+                        self.closeQuickSearch()
+                        self.targetAppBeforeHUD?.activate()
+                        self.copySnippetToClipboard(snippet)
+                    }
+                default:
+                    return false
+                }
+                return true
+            }
+            return consumed ? nil : event
+        }
+    }
+    
+    /// Evaluates a snippet (asking for fill-ins first if it has any) and puts the result on the clipboard.
+    private func copySnippetToClipboard(_ snippet: Snippet) {
+        if snippet.hasFillIns {
+            let match = SnippetMatch(snippet: snippet, typedAbbreviation: snippet.abbreviation, backspaceCount: 0, keepDelimiter: false)
+            showFillInModal(snippet: snippet, match: match, copyInsteadOfTyping: true)
+            return
+        }
+        evaluateOffMain(snippet) { result in
+            AppDelegate.putOnClipboard(result.text, isRichText: snippet.type == .formatted)
+        }
+    }
+    
+    private static func putOnClipboard(_ text: String, isRichText: Bool) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if isRichText {
+            let rendered = RichText.render(markdown: text)
+            let item = NSPasteboardItem()
+            item.setString(rendered.plain, forType: .string)
+            if let rtf = rendered.rtf { item.setData(rtf, forType: .rtf) }
+            pasteboard.writeObjects([item])
+        } else {
+            pasteboard.setString(text, forType: .string)
+        }
     }
     
     private func insertSnippetFromHUD(_ snippet: Snippet) {
@@ -835,7 +903,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     
     // MARK: - Fill-in Modal
     
-    private func showFillInModal(snippet: Snippet, match: SnippetMatch) {
+    private func showFillInModal(snippet: Snippet, match: SnippetMatch, copyInsteadOfTyping: Bool = false) {
         let previousApp = NSWorkspace.shared.frontmostApplication
         
         let panel = FocusablePanel(
@@ -856,6 +924,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             onConfirm: { [weak self, weak panel] fillInValues in
                 panel?.orderOut(nil)
                 SnippetStore.shared.rememberFillInValues(fillInValues, for: snippet.id)
+                if copyInsteadOfTyping {
+                    self?.evaluateOffMain(snippet, fillInValues: fillInValues) { result in
+                        AppDelegate.putOnClipboard(result.text, isRichText: snippet.type == .formatted)
+                    }
+                    return
+                }
                 previousApp?.activate()
                 
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {

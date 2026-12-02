@@ -76,7 +76,8 @@ Snippets of type **Rich Text** are written in Markdown (`**bold**`, `*italic*`, 
 
 - Global shortcut (defaults to **⌥ Space**; record any combination with ⌘, ⌥ or ⌃ in Settings → Hotkeys).
 - Spotlight / Raycast-style floating window centered on screen.
-- Instant fuzzy search across snippet titles, abbreviations, content, and tags.
+- Ranked search across abbreviations, titles, tags and content (exact abbreviation first, then prefixes, then matches anywhere).
+- **↑ / ↓** move the selection, **⎋** closes the palette.
 - Live snippet preview pane with syntax formatting.
 - Press **↵** to insert directly into your previously active application.
 - Press **⌘C** to copy the evaluated snippet to your clipboard.

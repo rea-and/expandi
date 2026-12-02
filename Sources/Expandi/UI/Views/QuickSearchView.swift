@@ -3,41 +3,24 @@ import AppKit
 
 public struct QuickSearchView: View {
     @ObservedObject var store = SnippetStore.shared
-    @State private var query: String = ""
-    @State private var selectedIndex: Int = 0
+    @ObservedObject var model: QuickSearchModel
     
     public var onSelectSnippet: ((Snippet) -> Void)?
     public var onCancel: (() -> Void)?
     
     public init(
+        model: QuickSearchModel,
         onSelectSnippet: ((Snippet) -> Void)? = nil,
         onCancel: (() -> Void)? = nil
     ) {
+        self.model = model
         self.onSelectSnippet = onSelectSnippet
         self.onCancel = onCancel
     }
     
-    private var matchingSnippets: [Snippet] {
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let active = store.snippets.filter { !$0.isDeleted }
-        
-        if q.isEmpty {
-            return active.sorted { ($0.lastUsedAt ?? .distantPast) > ($1.lastUsedAt ?? .distantPast) }
-        }
-        
-        return active.filter {
-            $0.abbreviation.lowercased().contains(q) ||
-            $0.title.lowercased().contains(q) ||
-            $0.content.lowercased().contains(q) ||
-            $0.tags.contains { $0.lowercased().contains(q) }
-        }
-    }
+    private var matchingSnippets: [Snippet] { model.results }
     
-    private var currentSelectedSnippet: Snippet? {
-        guard !matchingSnippets.isEmpty else { return nil }
-        let safeIndex = max(0, min(selectedIndex, matchingSnippets.count - 1))
-        return matchingSnippets[safeIndex]
-    }
+    private var currentSelectedSnippet: Snippet? { model.selected }
     
     public var body: some View {
         VStack(spacing: 0) {
@@ -47,7 +30,7 @@ public struct QuickSearchView: View {
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.secondary)
                 
-                TextField("Search Expandi snippets by name, abbreviation, or content...", text: $query)
+                TextField("Search Expandi snippets by name, abbreviation, or content...", text: $model.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
                     .onSubmit {
@@ -56,9 +39,9 @@ public struct QuickSearchView: View {
                         }
                     }
                 
-                if !query.isEmpty {
+                if !model.query.isEmpty {
                     Button {
-                        query = ""
+                        model.query = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
@@ -92,7 +75,7 @@ public struct QuickSearchView: View {
                             get: { currentSelectedSnippet?.id },
                             set: { newId in
                                 if let idx = matchingSnippets.firstIndex(where: { $0.id == newId }) {
-                                    selectedIndex = idx
+                                    model.selectedIndex = idx
                                 }
                             }
                         )) {
@@ -120,12 +103,15 @@ public struct QuickSearchView: View {
                                 }
                                 .tag(snippet.id)
                                 .onTapGesture {
-                                    selectedIndex = index
+                                    model.selectedIndex = index
                                 }
                             }
                         }
                         .listStyle(.inset)
                         .frame(width: 280)
+                        .onChange(of: model.selectedIndex) { _, _ in
+                            if let id = currentSelectedSnippet?.id { proxy.scrollTo(id) }
+                        }
                     }
                     
                     Divider()
