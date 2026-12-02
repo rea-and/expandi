@@ -67,7 +67,7 @@ public final class SnippetStore: ObservableObject {
             let data = try Data(contentsOf: url)
             return .loaded(try JSONDecoder().decode(T.self, from: data))
         } catch {
-            logExpandi("SnippetStore: could not read \(url.lastPathComponent): \(error)")
+            logExpandiError("SnippetStore: could not read \(url.lastPathComponent): \(error)")
             quarantine(url)
             return .unreadable
         }
@@ -82,7 +82,7 @@ public final class SnippetStore: ObservableObject {
             try fileManager.moveItem(at: url, to: dest)
             quarantinedFiles.append(dest)
         } catch {
-            logExpandi("SnippetStore: failed to quarantine \(url.lastPathComponent): \(error)")
+            logExpandiError("SnippetStore: failed to quarantine \(url.lastPathComponent): \(error)")
         }
     }
     
@@ -172,7 +172,7 @@ public final class SnippetStore: ObservableObject {
             try data.write(to: url, options: .atomic)
             pruneBackups()
         } catch {
-            logExpandi("SnippetStore: backup failed: \(error)")
+            logExpandiError("SnippetStore: backup failed: \(error)")
         }
     }
     
@@ -228,7 +228,7 @@ public final class SnippetStore: ObservableObject {
             let data = try encoder.encode(groups)
             try data.write(to: groupsURL, options: .atomic)
         } catch {
-            logExpandi("SnippetStore: failed to save groups: \(error)")
+            logExpandiError("SnippetStore: failed to save groups: \(error)")
         }
     }
     
@@ -241,7 +241,7 @@ public final class SnippetStore: ObservableObject {
             try data.write(to: snippetsURL, options: .atomic)
             backUpLibraryIfNeeded()
         } catch {
-            logExpandi("SnippetStore: failed to save snippets: \(error)")
+            logExpandiError("SnippetStore: failed to save snippets: \(error)")
         }
     }
     
@@ -253,7 +253,7 @@ public final class SnippetStore: ObservableObject {
             let data = try encoder.encode(settings)
             try data.write(to: settingsURL, options: .atomic)
         } catch {
-            logExpandi("SnippetStore: failed to save settings: \(error)")
+            logExpandiError("SnippetStore: failed to save settings: \(error)")
         }
     }
     
@@ -264,7 +264,7 @@ public final class SnippetStore: ObservableObject {
             let data = try encoder.encode(stats)
             try data.write(to: statsURL, options: .atomic)
         } catch {
-            logExpandi("SnippetStore: failed to save stats: \(error)")
+            logExpandiError("SnippetStore: failed to save stats: \(error)")
         }
     }
     

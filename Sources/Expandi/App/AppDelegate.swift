@@ -114,6 +114,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
             return
         }
 
+        ExpandiLog.removeLegacyLogFile()
+        
         let settings = SnippetStore.shared.settings
         if settings.hideFromDockWhenClosed {
             isInitialStartupHidden = true
