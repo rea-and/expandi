@@ -30,6 +30,8 @@
     <true/>
     <key>NSRequiresAquaSystemAppearance</key>
     <false/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Expandi runs the AppleScript in your snippets, which can control other apps.</string>
     <key>NSAccessibilityUsageDescription</key>
     <string>Expandi uses Accessibility permissions to monitor keystroke abbreviations and expand snippets across your applications.</string>
 </dict>
