@@ -44,6 +44,14 @@ public struct SnippetMatcher: Sendable {
         self.excludedApps = Set(settings.excludedAppBundleIds)
     }
 
+    /// Keyboard events report Return as "\r" and keypad Enter as U+0003, while delimiter lists use "\n".
+    public static func normalizeTyped(_ typed: String) -> String {
+        switch typed {
+        case "\r", "\r\n", "\u{3}": return "\n"
+        default: return typed
+        }
+    }
+    
     public func match(buffer: String, lastTyped: String, frontmostApp: String?) -> SnippetMatch? {
         guard isEnabled else { return nil }
         if let app = frontmostApp, excludedApps.contains(app) { return nil }

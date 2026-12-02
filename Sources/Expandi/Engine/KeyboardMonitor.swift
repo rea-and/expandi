@@ -274,7 +274,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
         
         var chars = [UniChar](repeating: 0, count: length)
         event.keyboardGetUnicodeString(maxStringLength: length, actualStringLength: &length, unicodeString: &chars)
-        let typedString = String(utf16CodeUnits: chars, count: length)
+        let typedString = SnippetMatcher.normalizeTyped(String(utf16CodeUnits: chars, count: length))
         
         guard !typedString.isEmpty else { return Unmanaged.passRetained(event) }
         
@@ -351,7 +351,8 @@ public final class KeyboardMonitor: @unchecked Sendable {
             clearBuffer()
             return
         }
-        guard let chars = event.characters, !chars.isEmpty else { return }
+        guard let rawChars = event.characters, !rawChars.isEmpty else { return }
+        let chars = SnippetMatcher.normalizeTyped(rawChars)
         
         bufferLock.lock()
         buffer.append(chars)
