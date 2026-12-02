@@ -163,7 +163,19 @@ public final class MacroEvaluator: Sendable {
             return MacroEvaluationResult(text: output)
         }
         
+        // Values that come from outside the snippet's own text (nested snippets, clipboard, fill-ins,
+        // script output) are parked in a vault and replaced by opaque tokens until the very end, so
+        // later passes can never interpret them as macros (e.g. clipboard text containing {{shell:...}}).
+        var vault: [String] = []
+        func protect(_ value: String) -> String {
+            vault.append(value)
+            return "\(Self.tokenOpen)\(vault.count - 1)\(Self.tokenClose)"
+        }
+        
         var text = snippet.content
+            .replacingOccurrences(of: String(Self.tokenOpen), with: "")
+            .replacingOccurrences(of: String(Self.tokenClose), with: "")
+            .replacingOccurrences(of: String(Self.cursorMarker), with: "")
         var keyPresses: [String] = []
         
         // 1. Nested snippets: {{snippet:abbreviation}}
@@ -180,7 +192,7 @@ public final class MacroEvaluator: Sendable {
                         allowScripts: allowScripts,
                         depth: depth + 1
                     )
-                    text = (text as NSString).replacingCharacters(in: match.range, with: evaluatedTarget.text)
+                    text = (text as NSString).replacingCharacters(in: match.range, with: protect(evaluatedTarget.text))
                 } else {
                     text = (text as NSString).replacingCharacters(in: match.range, with: "[Snippet '\(abbr)' not found]")
                 }
@@ -194,7 +206,7 @@ public final class MacroEvaluator: Sendable {
             for match in matches.reversed() {
                 let cmd = (text as NSString).substring(with: match.range(at: 1))
                 let output = allowScripts ? executeShellCommand(cmd) : Self.scriptPlaceholder(kind: "shell", code: cmd)
-                text = (text as NSString).replacingCharacters(in: match.range, with: output)
+                text = (text as NSString).replacingCharacters(in: match.range, with: protect(output))
             }
         }
         
@@ -205,14 +217,14 @@ public final class MacroEvaluator: Sendable {
             for match in matches.reversed() {
                 let script = (text as NSString).substring(with: match.range(at: 1))
                 let output = allowScripts ? executeAppleScript(script) : Self.scriptPlaceholder(kind: "AppleScript", code: script)
-                text = (text as NSString).replacingCharacters(in: match.range, with: output)
+                text = (text as NSString).replacingCharacters(in: match.range, with: protect(output))
             }
         }
         
         // 4. Clipboard: {{clipboard}}
         if text.contains("{{clipboard}}") {
             let clip = NSPasteboard.general.string(forType: .string) ?? ""
-            text = text.replacingOccurrences(of: "{{clipboard}}", with: clip)
+            text = text.replacingOccurrences(of: "{{clipboard}}", with: protect(clip))
         }
         
         // 5. Fill-Ins & Multiline & DatePicker & Choice & Opt
@@ -227,11 +239,11 @@ public final class MacroEvaluator: Sendable {
                 switch kind {
                 case "fill":
                     let (label, def) = parseLabelAndDefault(rawParams)
-                    replacement = fillInValues["fill_\(label)"] ?? (def.isEmpty ? label : def)
+                    replacement = protect(fillInValues["fill_\(label)"] ?? (def.isEmpty ? label : def))
                     
                 case "multiline":
                     let (label, def) = parseLabelAndDefault(rawParams)
-                    replacement = fillInValues["multi_\(label)"] ?? (def.isEmpty ? "" : def)
+                    replacement = protect(fillInValues["multi_\(label)"] ?? (def.isEmpty ? "" : def))
                     
                 case "datepicker":
                     let parts = rawParams.components(separatedBy: ":")
@@ -244,7 +256,7 @@ public final class MacroEvaluator: Sendable {
                         }
                     }
                     if let userVal = fillInValues["date_\(label)"] {
-                        replacement = userVal
+                        replacement = protect(userVal)
                     } else {
                         let formatter = DateFormatter()
                         formatter.dateFormat = format
@@ -266,7 +278,7 @@ public final class MacroEvaluator: Sendable {
                         }
                     }
                     if def.isEmpty, let first = options.first { def = first }
-                    replacement = fillInValues["choice_\(label)"] ?? def
+                    replacement = protect(fillInValues["choice_\(label)"] ?? def)
                     
                 case "opt":
                     let parts = rawParams.components(separatedBy: ":")
@@ -297,17 +309,24 @@ public final class MacroEvaluator: Sendable {
             }
         }
         
-        // 8. Case Adaptation
+        // 8. Mark the cursor position before restoring outside values, so only the snippet's own
+        //    {{cursor}} counts (and survives case adaptation untouched).
+        if let cursorRange = text.range(of: "{{cursor}}") {
+            text.replaceSubrange(cursorRange, with: String(Self.cursorMarker))
+        }
+        text = restoreTokens(in: text, vault: vault)
+        
+        // 9. Case Adaptation
         if let typed = typedTrigger, snippet.caseSensitivity == .adaptCase {
             text = adaptCase(originalText: text, typedTrigger: typed)
         }
         
-        // 9. Cursor repositioning: {{cursor}}
+        // 10. Cursor repositioning
         var cursorOffsetFromEnd: Int? = nil
-        if let cursorRange = text.range(of: "{{cursor}}") {
-            let utf16Offset = text.distance(from: text.startIndex, to: cursorRange.lowerBound)
-            text.removeSubrange(cursorRange)
-            cursorOffsetFromEnd = text.count - utf16Offset
+        if let markerIndex = text.firstIndex(of: Self.cursorMarker) {
+            let offset = text.distance(from: text.startIndex, to: markerIndex)
+            text.remove(at: markerIndex)
+            cursorOffsetFromEnd = text.count - offset
         }
         
         return MacroEvaluationResult(
@@ -315,6 +334,30 @@ public final class MacroEvaluator: Sendable {
             cursorOffsetFromEnd: cursorOffsetFromEnd,
             keyPresses: keyPresses
         )
+    }
+    
+    // MARK: - Protected values
+    
+    // Private-use code points: never typed by users, never produced by macros.
+    static let tokenOpen: Character = "\u{F8F0}"
+    static let tokenClose: Character = "\u{F8F1}"
+    static let cursorMarker: Character = "\u{F8F2}"
+    
+    private static let tokenRegex = try! NSRegularExpression(pattern: "\u{F8F0}(\\d+)\u{F8F1}")
+    
+    private func restoreTokens(in text: String, vault: [String]) -> String {
+        guard !vault.isEmpty else { return text }
+        let ns = text as NSString
+        var result = ""
+        var last = 0
+        for match in Self.tokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+            let index = Int(ns.substring(with: match.range(at: 1))) ?? -1
+            result += vault.indices.contains(index) ? vault[index] : ""
+            last = match.range.location + match.range.length
+        }
+        result += ns.substring(from: last)
+        return result
     }
     
     /// Shown in previews instead of running code. Scripts only run on a real expansion.
@@ -529,8 +572,10 @@ public final class MacroEvaluator: Sendable {
         if lettersOnly.allSatisfy({ $0.isUppercase }) {
             return originalText.uppercased()
         } else if let first = lettersOnly.first, first.isUppercase {
-            guard let firstChar = originalText.first else { return originalText }
-            return String(firstChar).uppercased() + originalText.dropFirst()
+            guard let idx = originalText.firstIndex(where: { $0 != Self.cursorMarker }) else { return originalText }
+            var result = originalText
+            result.replaceSubrange(idx...idx, with: String(originalText[idx]).uppercased())
+            return result
         }
         
         return originalText
