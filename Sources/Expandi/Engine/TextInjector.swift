@@ -1,12 +1,23 @@
 import Foundation
 import AppKit
 import CoreGraphics
+import os
 
 public final class TextInjector: @unchecked Sendable {
     public static let shared = TextInjector()
     
-    /// Flag indicating whether the injector is currently generating synthetic events
-    public private(set) var isInjecting = false
+    /// Value stamped into `eventSourceUserData` on every event Expandi posts, so the keyboard
+    /// monitor can recognise and ignore its own keystrokes without any shared mutable flag.
+    public static let syntheticEventMarker: Int64 = 0x4558_5044 // "EXPD"
+    
+    public static func isSynthetic(_ event: CGEvent) -> Bool {
+        event.getIntegerValueField(.eventSourceUserData) == syntheticEventMarker
+    }
+    
+    private let injectingState = OSAllocatedUnfairLock(initialState: false)
+    
+    /// Whether the injector is currently generating synthetic events (thread-safe).
+    public var isInjecting: Bool { injectingState.withLock { $0 } }
     
     private let queue = DispatchQueue(label: "app.expandi.injector", qos: .userInteractive)
     
@@ -22,13 +33,13 @@ public final class TextInjector: @unchecked Sendable {
     ) {
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.isInjecting = true
+            self.injectingState.withLock { $0 = true }
             logExpandi("TextInjector: Starting injection (backspaces=\(backspaceCount), textLen=\(text.count), cursorOffset=\(String(describing: cursorOffsetFromEnd)))")
             
             defer {
                 // Allow a brief moment before re-enabling buffer capture
                 usleep(useconds_t(max(delayMs * 1500, 40_000)))
-                self.isInjecting = false
+                self.injectingState.withLock { $0 = false }
                 logExpandi("TextInjector: Finished injection")
                 completion?()
             }
@@ -109,38 +120,43 @@ public final class TextInjector: @unchecked Sendable {
         up.flags = []
         
         // Post exactly once to the system hardware event tap
-        down.post(tap: .cghidEventTap)
+        post(down)
         usleep(1_500)
-        up.post(tap: .cghidEventTap)
+        post(up)
     }
     
     private func postCmdV(source: CGEventSource?) {
         // 1. Command down (virtual key 0x37 = Left Command)
         if let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: true) {
             cmdDown.flags = .maskCommand
-            cmdDown.post(tap: .cghidEventTap)
+            post(cmdDown)
         }
         usleep(4_000)
         
         // 2. 'V' down (virtual key 0x09 = 'V')
         if let vDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true) {
             vDown.flags = .maskCommand
-            vDown.post(tap: .cghidEventTap)
+            post(vDown)
         }
         usleep(12_000)
         
         // 3. 'V' up
         if let vUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false) {
             vUp.flags = .maskCommand
-            vUp.post(tap: .cghidEventTap)
+            post(vUp)
         }
         usleep(4_000)
         
         // 4. Command up
         if let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: false) {
             cmdUp.flags = []
-            cmdUp.post(tap: .cghidEventTap)
+            post(cmdUp)
         }
+    }
+    
+    private func post(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
+        event.post(tap: .cghidEventTap)
     }
     
     private func postKey(keyCode: CGKeyCode, flags: CGEventFlags, source: CGEventSource?) {
@@ -153,9 +169,9 @@ public final class TextInjector: @unchecked Sendable {
         up.flags = flags
         
         // Post exactly once to system hardware event tap
-        down.post(tap: .cghidEventTap)
+        post(down)
         usleep(2_000)
-        up.post(tap: .cghidEventTap)
+        post(up)
     }
 }
 
