@@ -114,8 +114,11 @@ Snippets of type **Rich Text** are written in Markdown (`**bold**`, `*italic*`, 
 
 ### 7. Import & Export
 
-- **JSON Archive (`.json` / `.expandi`)**:
-  - Complete export and backup preserving all groups, tags, delimiters, and preferences.
+- **JSON Archive (`.json`)**:
+  - Complete export of all groups and snippets, including tags, delimiter and case settings. App preferences are not included.
+  - Imported snippets that run shell commands or AppleScript are listed for confirmation before they are added.
+- **Automatic Backups**:
+  - One JSON backup per day in `~/Library/Application Support/Expandi/Backups` (the last 14 are kept). A library file that can't be read is moved aside rather than overwritten.
 - **Universal CSV (`.csv`)**:
   - RFC-4180 compliant CSV export and import with full quote and multi-line support.
 - **Duplicate Conflict Resolution**:
