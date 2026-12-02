@@ -8,6 +8,7 @@ public struct SettingsView: View {
     @State private var selectedTab: SettingsTab = .general
     @State private var isAccessibilityGranted: Bool = KeyboardMonitor.shared.isAccessibilityGranted
     @State private var newExcludedApp: String = ""
+    @State private var hotkeyError: String? = HotkeyManager.shared.registrationError
     @State private var showingDeleteAllAlert = false
     @State private var showingResetDefaultsAlert = false
     @State private var showingFactoryResetAlert = false
@@ -380,6 +381,7 @@ public struct SettingsView: View {
                                 AppDelegate.shared?.toggleQuickSearchHUD()
                             }
                         }
+                        hotkeyError = HotkeyManager.shared.registrationError
                     }
                 )) {
                     Text("⌥ Space (Option + Space)").tag("Option+Space")
@@ -388,6 +390,12 @@ public struct SettingsView: View {
                     Text("⌥⌘E (Option + Cmd + E)").tag("Option+Cmd+E")
                 }
                 .frame(width: 220)
+            }
+            
+            if let hotkeyError {
+                Label(hotkeyError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
         }
     }
