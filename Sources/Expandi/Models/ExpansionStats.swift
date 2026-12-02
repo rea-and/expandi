@@ -24,6 +24,16 @@ public struct ExpansionStats: Codable, Sendable {
         self.groupUsage = groupUsage
     }
     
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.totalExpansions = try c.decodeIfPresent(Int.self, forKey: .totalExpansions) ?? 0
+        self.totalKeystrokesSaved = try c.decodeIfPresent(Int.self, forKey: .totalKeystrokesSaved) ?? 0
+        self.estimatedTimeSavedMinutes = try c.decodeIfPresent(Double.self, forKey: .estimatedTimeSavedMinutes) ?? 0
+        self.dailyExpansions = try c.decodeIfPresent([String: Int].self, forKey: .dailyExpansions) ?? [:]
+        self.snippetUsage = try c.decodeIfPresent([String: Int].self, forKey: .snippetUsage) ?? [:]
+        self.groupUsage = try c.decodeIfPresent([String: Int].self, forKey: .groupUsage) ?? [:]
+    }
+    
     public mutating func recordExpansion(
         snippetId: UUID,
         groupId: UUID,

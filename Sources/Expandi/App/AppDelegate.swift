@@ -195,6 +195,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
                 }
             }
         }
+        // Tell the user if part of their library could not be read (the files were moved aside, not overwritten)
+        let quarantined = SnippetStore.shared.quarantinedFiles
+        if !quarantined.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                self?.presentQuarantineAlert(files: quarantined)
+            }
+        }
         // Enable user-initiated reopen events only after the initial startup sequence completes
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self = self else { return }
@@ -508,6 +515,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, KeyboardMonitor
         }
     }
     
+    private func presentQuarantineAlert(files: [URL]) {
+        openMainWindow()
+        let alert = NSAlert()
+        alert.messageText = "Some Expandi data could not be read"
+        alert.informativeText = "These files were moved aside instead of being overwritten:\n\n"
+            + files.map(\.lastPathComponent).joined(separator: "\n")
+            + "\n\nDaily backups are kept in the Backups folder next to them."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Show in Finder")
+        alert.addButton(withTitle: "OK")
+        if alert.runModal() == .alertFirstButtonReturn {
+            NSWorkspace.shared.activateFileViewerSelecting(files)
+        }
+    }
+
     @objc private func handleRecentSnippetClick(_ sender: NSMenuItem) {
         guard let snippet = sender.representedObject as? Snippet else { return }
         let evaluated = MacroEvaluator.shared.evaluate(snippet: snippet, allSnippets: SnippetStore.shared.snippets)

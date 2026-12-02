@@ -33,6 +33,20 @@ public struct SnippetGroup: Identifiable, Codable, Hashable, Sendable {
         self.createdAt = createdAt
     }
     
+    /// Lenient decoding: missing keys fall back to defaults so older or newer files still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Untitled"
+        self.iconName = try c.decodeIfPresent(String.self, forKey: .iconName) ?? "folder.fill"
+        self.colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#0A84FF"
+        self.prefix = try c.decodeIfPresent(String.self, forKey: .prefix) ?? ""
+        self.isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        self.excludedApps = try c.decodeIfPresent([String].self, forKey: .excludedApps) ?? []
+        self.orderIndex = try c.decodeIfPresent(Int.self, forKey: .orderIndex) ?? 0
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+    }
+    
     public static let defaultGroups: [SnippetGroup] = [
         SnippetGroup(name: "Dates & Times", iconName: "calendar", colorHex: "#FF9F0A", prefix: ";", orderIndex: 0),
         SnippetGroup(name: "Personal & Contact", iconName: "person.crop.circle.fill", colorHex: "#30D158", prefix: ";", orderIndex: 1),
