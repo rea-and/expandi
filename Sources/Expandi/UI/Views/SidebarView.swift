@@ -17,6 +17,7 @@ public struct SidebarView: View {
     }
     
     @State private var activeGroupSheet: ActiveGroupSheet? = nil
+    @State private var groupToDelete: SnippetGroup? = nil
     
     public init() {}
     
@@ -97,7 +98,7 @@ public struct SidebarView: View {
             
             // MARK: - Groups Section
             Section {
-                ForEach(store.groups.sorted(by: { $0.orderIndex < $1.orderIndex })) { group in
+                ForEach(store.sortedGroups) { group in
                     NavigationLink(value: SidebarSelection.group(group.id)) {
                         HStack(spacing: 8) {
                             Image(systemName: group.iconName)
@@ -118,22 +119,33 @@ public struct SidebarView: View {
                             }
                             
                             Spacer()
+                            
+                            if !group.isEnabled {
+                                Image(systemName: "pause.circle")
+                                    .foregroundStyle(.secondary)
+                                    .help("This group is turned off: its snippets don't expand")
+                            }
                         }
+                        .opacity(group.isEnabled ? 1 : 0.55)
                         .badge(snippetsCount(for: group.id))
                     }
                     .contextMenu {
                         Button("New Snippet in Group") {
-                            appState.selectedSidebarItem = .group(group.id)
-                            appState.activeSheet = .newSnippet(groupId: group.id)
+                            appState.createSnippet(in: group.id)
                         }
                         Button("Edit Group...") {
                             activeGroupSheet = .edit(group)
                         }
+                        Button(group.isEnabled ? "Turn Off Group" : "Turn On Group") {
+                            var updated = group
+                            updated.isEnabled.toggle()
+                            store.updateGroup(updated)
+                        }
                         Divider()
                         Button(role: .destructive) {
-                            store.deleteGroup(id: group.id)
+                            groupToDelete = group
                         } label: {
-                            Text("Delete Group")
+                            Text("Delete Group...")
                         }
                     }
                 }
@@ -232,6 +244,19 @@ public struct SidebarView: View {
                 .background(.bar)
             }
         }
+        .alert(
+            "Delete “\(groupToDelete?.name ?? "")”?",
+            isPresented: Binding(get: { groupToDelete != nil }, set: { if !$0 { groupToDelete = nil } }),
+            presenting: groupToDelete
+        ) { group in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete Group", role: .destructive) {
+                if appState.selectedSidebarItem == .group(group.id) { appState.selectedSidebarItem = .all }
+                store.deleteGroup(id: group.id)
+            }
+        } message: { group in
+            Text(deletionMessage(for: group))
+        }
         .sheet(item: $activeGroupSheet) { sheet in
             switch sheet {
             case .add:
@@ -244,6 +269,13 @@ public struct SidebarView: View {
                 }
             }
         }
+    }
+    
+    private func deletionMessage(for group: SnippetGroup) -> String {
+        let count = snippetsCount(for: group.id)
+        guard count > 0 else { return "The group is empty." }
+        let destination = store.sortedGroups.first { $0.id != group.id }?.name ?? SnippetGroup.emptyDefaultGroup.name
+        return "Its \(count) snippet\(count == 1 ? "" : "s") will move to “\(destination)”."
     }
     
     private func snippetsCount(for groupId: UUID) -> Int {
@@ -259,6 +291,8 @@ public struct GroupEditSheet: View {
     @State private var iconName: String
     @State private var colorHex: String
     @State private var prefix: String
+    @State private var isEnabled: Bool
+    @State private var excludedApps: [String]
     
     private let groupToEdit: SnippetGroup?
     private let onSave: (SnippetGroup) -> Void
@@ -281,6 +315,8 @@ public struct GroupEditSheet: View {
         _iconName = State(initialValue: group?.iconName ?? "folder.fill")
         _colorHex = State(initialValue: group?.colorHex ?? "#0A84FF")
         _prefix = State(initialValue: group?.prefix ?? ";")
+        _isEnabled = State(initialValue: group?.isEnabled ?? true)
+        _excludedApps = State(initialValue: group?.excludedApps ?? [])
     }
     
     public var body: some View {
@@ -291,8 +327,10 @@ public struct GroupEditSheet: View {
             Form {
                 TextField("Group Name", text: $name)
                 
-                TextField("Trigger Prefix (optional, e.g. ';')", text: $prefix)
+                TextField("Trigger Prefix", text: $prefix, prompt: Text("Optional, e.g. ;"))
                     .help("Automatically prepended to snippet abbreviations in this group")
+                
+                Toggle("Expand snippets in this group", isOn: $isEnabled)
                 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Icon:")
@@ -340,6 +378,13 @@ public struct GroupEditSheet: View {
                         }
                     }
                 }
+                
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Don't expand this group in:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    AppExclusionList(bundleIds: $excludedApps)
+                }
             }
             .formStyle(.grouped)
             
@@ -352,16 +397,13 @@ public struct GroupEditSheet: View {
                 Spacer()
                 
                 Button("Save") {
-                    let group = SnippetGroup(
-                        id: groupToEdit?.id ?? UUID(),
-                        name: name.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled Group" : name,
-                        iconName: iconName,
-                        colorHex: colorHex,
-                        prefix: prefix,
-                        isEnabled: groupToEdit?.isEnabled ?? true,
-                        excludedApps: groupToEdit?.excludedApps ?? [],
-                        orderIndex: groupToEdit?.orderIndex ?? 0
-                    )
+                    var group = groupToEdit ?? SnippetGroup(name: "")
+                    group.name = name.trimmingCharacters(in: .whitespaces).isEmpty ? "Untitled Group" : name
+                    group.iconName = iconName
+                    group.colorHex = colorHex
+                    group.prefix = prefix.trimmingCharacters(in: .whitespaces)
+                    group.isEnabled = isEnabled
+                    group.excludedApps = excludedApps
                     onSave(group)
                     dismiss()
                 }
@@ -370,7 +412,7 @@ public struct GroupEditSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 380, height: 380)
+        .frame(width: 460, height: 560)
     }
 }
 

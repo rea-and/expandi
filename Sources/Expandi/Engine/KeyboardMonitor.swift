@@ -4,16 +4,37 @@ import CoreGraphics
 import ApplicationServices
 import Carbon
 
+/// A key press kept back from the target app, to be sent once the expansion is in place.
+public struct HeldKey: @unchecked Sendable {
+    let event: CGEvent
+}
+
 public struct SnippetMatch: Sendable {
     public let snippet: Snippet
     public let typedAbbreviation: String
     public let backspaceCount: Int
     public let keepDelimiter: Bool
     /// The delimiter typed after the abbreviation, to re-insert after the expansion when it is kept.
-    /// It has already reached the app by the time Expandi deletes the abbreviation, so it is deleted too.
-    public var delimiterToReinsert: String? { keepDelimiter ? typedDelimiter : nil }
+    /// It has already reached the app by the time Expandi deletes the abbreviation, so it is deleted too
+    /// (unless it was held back, see `heldDelimiter`).
+    public var delimiterToReinsert: String? { keepDelimiter && heldDelimiter == nil ? typedDelimiter : nil }
     /// The delimiter that triggered a delimiter-mode snippet (nil for immediate snippets).
     public let typedDelimiter: String?
+    
+    /// The delimiter key press when it was kept back instead of reaching the app. Tab or Return would
+    /// otherwise move the focus or submit the form before the abbreviation could be replaced.
+    public private(set) var heldDelimiter: HeldKey?
+    
+    /// The same match for a delimiter that never reached the app: there is less to delete, and the
+    /// key press itself is sent afterwards instead of pasting the character.
+    func holdingDelimiter(_ key: HeldKey) -> SnippetMatch {
+        guard let typedDelimiter else { return self }
+        var copy = SnippetMatch(snippet: snippet, typedAbbreviation: typedAbbreviation,
+                                backspaceCount: backspaceCount - typedDelimiter.count,
+                                keepDelimiter: keepDelimiter, typedDelimiter: typedDelimiter)
+        copy.heldDelimiter = key
+        return copy
+    }
     
     /// Everything the expansion replaced: abbreviation plus delimiter. Typed back on undo.
     public var typedText: String { typedAbbreviation + (typedDelimiter ?? "") }
@@ -87,6 +108,52 @@ public final class KeyboardMonitor: @unchecked Sendable {
     /// Escape, arrows, Home, End, Page Up/Down, forward delete.
     public static let caretMovingKeyCodes: Set<Int> = [53, 123, 124, 125, 126, 115, 119, 116, 121, 117]
     
+    // MARK: - Holding Keys
+    
+    // From the moment an abbreviation matches until its expansion is in place, keys are kept back and
+    // sent afterwards, in order. Otherwise they would land in the middle and be deleted with it.
+    // Main thread only, like the event tap.
+    
+    public private(set) var isHolding = false
+    private var heldKeys: [HeldKey] = []
+    var sendKey: (HeldKey) -> Void = { TextInjector.shared.send($0) }
+    
+    /// Set while the abbreviation field in Expandi's own editor has focus, so half-typed abbreviations don't expand there.
+    public var isEditingAbbreviation = false
+    
+    /// Keys can only be stopped by an event tap. Tests set the override to do without one.
+    var canHoldOverride: Bool?
+    private var canHold: Bool { canHoldOverride ?? (eventTap != nil && delegate != nil) }
+    
+    /// Starts keeping keys back, if possible.
+    public func beginHold() {
+        if !isHolding { clickedWhileHolding = false }
+        if canHold { isHolding = true }
+    }
+    
+    /// Whether the user clicked since the hold began: the caret may no longer be after the abbreviation.
+    public private(set) var clickedWhileHolding = false
+    
+    func handleClick() {
+        clickedWhileHolding = true
+        disarmUndo()
+        clearBuffer()
+    }
+    
+    func hold(_ key: HeldKey) { heldKeys.append(key) }
+    
+    /// Sends `key` (the held delimiter), then everything typed in the meantime.
+    public func endHold(sending key: HeldKey? = nil, thenArm undo: PendingUndo? = nil) {
+        if let key { sendKey(key) }
+        if let undo { armUndo(undo) }
+        isHolding = false
+        while !isHolding, !heldKeys.isEmpty {
+            // Held keys can complete another abbreviation, which starts a new hold for the rest.
+            let next = heldKeys.removeFirst()
+            if handleKey(next.event) { sendKey(next) }
+        }
+    }
+    
     // MARK: - Undo
     
     private var pendingUndo: PendingUndo?
@@ -151,13 +218,10 @@ public final class KeyboardMonitor: @unchecked Sendable {
         isMonitoring = true
         checkAccessibilityPermissions()
         
-        let started = startEventTap()
+        startEventTap()
         startNSEventFallback()
         startLocalEventMonitor()
-        
-        if !started {
-            startPermissionPollTimer()
-        }
+        startHealthTimer()
     }
     
     public func restart() {
@@ -203,22 +267,32 @@ public final class KeyboardMonitor: @unchecked Sendable {
         }
     }
     
-    private func startPermissionPollTimer() {
+    /// Permission can be granted or revoked at any time, and macOS can disable the tap (for example
+    /// after sleep). Expansion would then stop silently, so check regularly and repair it.
+    private func startHealthTimer() {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.permissionTimer?.invalidate()
-            
             self.permissionTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
                 guard let self = self else { timer.invalidate(); return }
-                if self.checkAccessibilityPermissions() {
-                    let created = self.startEventTap()
-                    if created {
-                        logExpandi("KeyboardMonitor: Event tap auto-recovered after permission grant!")
-                        timer.invalidate()
-                        self.permissionTimer = nil
-                    }
-                }
+                self.repairEventTap()
             }
+        }
+    }
+    
+    private func repairEventTap() {
+        guard isMonitoring else { return }
+        guard checkAccessibilityPermissions() else {
+            // A tap left behind by a revoked permission never works again, even once it is granted back.
+            if eventTap != nil { stopEventTap() }
+            return
+        }
+        if let tap = eventTap, !CGEvent.tapIsEnabled(tap: tap) {
+            CGEvent.tapEnable(tap: tap, enable: true)
+            if !CGEvent.tapIsEnabled(tap: tap) { stopEventTap() }
+        }
+        if eventTap == nil, startEventTap() {
+            logExpandi("KeyboardMonitor: Event tap recovered")
         }
     }
     
@@ -242,7 +316,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
             options: .defaultTap,
             eventsOfInterest: CGEventMask(eventMask),
             callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-                guard let refcon = refcon else { return Unmanaged.passRetained(event) }
+                guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
                 let monitor = Unmanaged<KeyboardMonitor>.fromOpaque(refcon).takeUnretainedValue()
                 return monitor.handleEventTap(proxy: proxy, type: type, event: event)
             },
@@ -257,7 +331,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
                 options: .defaultTap,
                 eventsOfInterest: CGEventMask(eventMask),
                 callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
-                    guard let refcon = refcon else { return Unmanaged.passRetained(event) }
+                    guard let refcon = refcon else { return Unmanaged.passUnretained(event) }
                     let monitor = Unmanaged<KeyboardMonitor>.fromOpaque(refcon).takeUnretainedValue()
                     return monitor.handleEventTap(proxy: proxy, type: type, event: event)
                 },
@@ -287,6 +361,8 @@ public final class KeyboardMonitor: @unchecked Sendable {
                 self.runLoopSource = nil
             }
             self.eventTap = nil
+            // Nothing can finish the hold in order any more: let the keys through now.
+            endHold()
             logExpandi("KeyboardMonitor: Event tap stopped")
         }
     }
@@ -297,66 +373,75 @@ public final class KeyboardMonitor: @unchecked Sendable {
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
         
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-            disarmUndo()
-            clearBuffer()
-            return Unmanaged.passRetained(event)
+            handleClick()
+            return Unmanaged.passUnretained(event)
         }
         
         guard type == .keyDown else {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
         
         // Skip keystrokes synthesized by Expandi's text injector
         if TextInjector.isSynthetic(event) {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
         
+        if isHolding {
+            // The app switcher can't be replayed: it needs ⌘ to be physically down.
+            let isAppSwitcher = event.flags.contains(.maskCommand) && event.getIntegerValueField(.keyboardEventKeycode) == 48
+            guard !isAppSwitcher, let copy = event.copy() else { return Unmanaged.passUnretained(event) }
+            hold(HeldKey(event: copy))
+            return nil
+        }
+        return handleKey(event) ? Unmanaged.passUnretained(event) : nil
+    }
+    
+    /// Tracks a key the user pressed and starts an expansion or undo if it completes one.
+    /// Returns false if the key must not reach the app.
+    func handleKey(_ event: CGEvent) -> Bool {
         let flags = event.flags
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         
         // Backspace right after an expansion: swallow it and restore what was typed instead.
         if let undo = takeUndo(keyCode: keyCode, flags: flags) {
             clearBuffer()
+            beginHold()
             delegate?.keyboardMonitorDidRequestUndo(undo)
-            return nil
+            return false
         }
         
         // If Cmd or Ctrl is held down, clear buffer (shortcuts like Cmd+C, Cmd+V shouldn't trigger snippets)
         if flags.contains(.maskCommand) || flags.contains(.maskControl) {
             clearBuffer()
-            return Unmanaged.passRetained(event)
+            return true
         }
         
         // Handle Backspace (keyCode 51)
         if keyCode == 51 {
-            bufferLock.lock()
-            if !buffer.isEmpty {
-                buffer.removeLast()
-            }
-            bufferLock.unlock()
-            return Unmanaged.passRetained(event)
+            deleteBackward(wholeWord: flags.contains(.maskAlternate))
+            return true
         }
         
         // Escape, arrows and other caret-moving keys
         if Self.caretMovingKeyCodes.contains(Int(keyCode)) {
             clearBuffer()
-            return Unmanaged.passRetained(event)
+            return true
         }
         
         // Extract Unicode string from event
         var length = 0
         event.keyboardGetUnicodeString(maxStringLength: 0, actualStringLength: &length, unicodeString: nil)
-        guard length > 0 else { return Unmanaged.passRetained(event) }
+        guard length > 0 else { return true }
         
         var chars = [UniChar](repeating: 0, count: length)
         event.keyboardGetUnicodeString(maxStringLength: length, actualStringLength: &length, unicodeString: &chars)
         let typedString = SnippetMatcher.normalizeTyped(String(utf16CodeUnits: chars, count: length))
         
-        guard !typedString.isEmpty else { return Unmanaged.passRetained(event) }
+        guard !typedString.isEmpty else { return true }
         
         // Append typed characters to buffer
         bufferLock.lock()
@@ -371,10 +456,23 @@ public final class KeyboardMonitor: @unchecked Sendable {
         if let match = checkForMatch(in: currentBuffer, lastTyped: typedString) {
             logExpandi("KeyboardMonitor: matched a snippet")
             clearBuffer()
+            if canHold, match.typedDelimiter != nil, let copy = event.copy() {
+                beginHold()
+                delegate?.keyboardMonitorDidMatchSnippet(match.holdingDelimiter(HeldKey(event: copy)))
+                return false
+            }
+            beginHold()
             delegate?.keyboardMonitorDidMatchSnippet(match)
         }
         
-        return Unmanaged.passRetained(event)
+        return true
+    }
+    
+    private func deleteBackward(wholeWord: Bool) {
+        bufferLock.lock()
+        // ⌥⌫ removes an unknown number of characters, so what is left before the caret is unknown.
+        if wholeWord { buffer.removeAll() } else if !buffer.isEmpty { buffer.removeLast() }
+        bufferLock.unlock()
     }
     
     // MARK: - NSEvent Fallback & Local Monitors
@@ -424,9 +522,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
             return
         }
         if event.keyCode == 51 {
-            bufferLock.lock()
-            if !buffer.isEmpty { buffer.removeLast() }
-            bufferLock.unlock()
+            deleteBackward(wholeWord: event.modifierFlags.contains(.option))
             return
         }
         if Self.caretMovingKeyCodes.contains(Int(event.keyCode)) {
@@ -460,6 +556,7 @@ public final class KeyboardMonitor: @unchecked Sendable {
         cacheLock.unlock()
         
         guard matcher.isEnabled else { return nil }
+        if isEditingAbbreviation, frontmost == Bundle.main.bundleIdentifier { return nil }
         // A password field (or another app) has secure keyboard entry on: never expand there.
         if Self.isSecureInputActive { return nil }
         return matcher.match(buffer: currentBuffer, lastTyped: lastTyped, frontmostApp: frontmost)

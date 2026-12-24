@@ -34,6 +34,23 @@ public struct ExpansionStats: Codable, Sendable {
         self.groupUsage = try c.decodeIfPresent([String: Int].self, forKey: .groupUsage) ?? [:]
     }
     
+    /// Key used in `dailyExpansions`. Same digits and calendar whatever the user's region.
+    public static func dayKey(for date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+    
+    /// Expansions per day for the last `days` days, oldest first, including days without any.
+    public func recentDays(_ days: Int, endingOn end: Date = Date()) -> [(day: Date, count: Int)] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: end)
+        return (0..<days).reversed().compactMap { back in
+            calendar.date(byAdding: .day, value: -back, to: today).map { ($0, dailyExpansions[Self.dayKey(for: $0)] ?? 0) }
+        }
+    }
+    
     public mutating func recordExpansion(
         snippetId: UUID,
         groupId: UUID,
@@ -46,10 +63,7 @@ public struct ExpansionStats: Codable, Sendable {
         // Standard average typing speed: ~40 WPM (~200 characters per minute)
         estimatedTimeSavedMinutes += Double(saved) / 200.0
         
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let dateKey = formatter.string(from: Date())
-        dailyExpansions[dateKey, default: 0] += 1
+        dailyExpansions[Self.dayKey(for: Date()), default: 0] += 1
         
         snippetUsage[snippetId.uuidString, default: 0] += 1
         groupUsage[groupId.uuidString, default: 0] += 1

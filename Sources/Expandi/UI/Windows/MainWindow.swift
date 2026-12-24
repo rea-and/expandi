@@ -68,7 +68,7 @@ public struct MainWindowView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
-                .help("Open Quick Search HUD (\(store.settings.quickSearchHotkey))")
+                .help("Open Quick Search HUD (\(HotkeyManager.displayString(for: store.settings.quickSearchHotkey)))")
             }
         }
         .background(
@@ -84,8 +84,6 @@ public struct MainWindowView: View {
         .onChange(of: store.settings.hasCompletedOnboarding) { _, completed in
             if !completed {
                 appState.activeSheet = .onboarding
-            } else if case .onboarding = appState.activeSheet {
-                appState.activeSheet = nil
             }
         }
         .sheet(item: $appState.activeSheet) { sheet in
@@ -94,11 +92,16 @@ public struct MainWindowView: View {
                 OnboardingWelcomeView(
                     onChooseStarterPack: {
                         store.loadStarterSnippets()
-                        appState.activeSheet = nil
+                        finishOnboarding()
                     },
                     onChooseEmpty: {
                         store.startEmptyLibrary()
-                        appState.activeSheet = nil
+                        finishOnboarding()
+                    },
+                    onKeepLibrary: store.snippets.isEmpty ? nil : {
+                        store.settings.hasCompletedOnboarding = true
+                        store.saveSettings()
+                        finishOnboarding()
                     }
                 )
                 .interactiveDismissDisabled(true)
@@ -110,10 +113,14 @@ public struct MainWindowView: View {
                 ImportExportView()
             case .permissions:
                 PermissionsView()
-            default:
-                EmptyView()
             }
         }
+    }
+    
+    /// Without Accessibility permission nothing expands, so that is always the next step.
+    private func finishOnboarding() {
+        appState.selectedSnippetId = nil
+        appState.activeSheet = KeyboardMonitor.shared.checkAccessibilityPermissions() ? nil : .permissions
     }
 }
 

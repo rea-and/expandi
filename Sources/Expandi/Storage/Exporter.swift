@@ -22,8 +22,8 @@ public final class Exporter: Sendable {
     public init() {}
     
     /// Exports all groups and non-deleted snippets as a JSON package
-    public func exportJSON(groups: [SnippetGroup], snippets: [Snippet]) throws -> Data {
-        let activeSnippets = snippets.filter { !$0.isDeleted }
+    public func exportJSON(groups: [SnippetGroup], snippets: [Snippet], includeDeleted: Bool = false) throws -> Data {
+        let activeSnippets = snippets.filter { includeDeleted || !$0.isDeleted }
         let package = ExpandiPackage(groups: groups, snippets: activeSnippets)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -33,13 +33,13 @@ public final class Exporter: Sendable {
     
     /// Exports snippets and their group names as a CSV string
     public func exportCSV(groups: [SnippetGroup], snippets: [Snippet]) -> String {
-        let groupMap = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.name) })
+        let groupMap = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let activeSnippets = snippets.filter { !$0.isDeleted }
         
         var csv = "Abbreviation,Title,Content,Group,Tags,Type,DelimiterMode,CaseSensitivity,Notes\n"
         
         for snippet in activeSnippets {
-            let groupName = groupMap[snippet.groupId] ?? "Default"
+            let groupName = groupMap[snippet.groupId]?.name ?? "Default"
             let tags = snippet.tags.joined(separator: ";")
             let delimMode: String
             switch snippet.delimiterMode {
@@ -48,7 +48,8 @@ public final class Exporter: Sendable {
             }
             
             let row = [
-                escapeCSV(snippet.abbreviation),
+                // CSV has no column for the group's prefix, so write what is actually typed.
+                escapeCSV(snippet.trigger(withGroupPrefix: groupMap[snippet.groupId]?.prefix ?? "")),
                 escapeCSV(snippet.title),
                 escapeCSV(snippet.content),
                 escapeCSV(groupName),

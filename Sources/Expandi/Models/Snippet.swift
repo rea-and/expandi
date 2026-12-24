@@ -15,6 +15,8 @@ public enum SnippetType: String, Codable, CaseIterable, Sendable {
         }
     }
     
+    public var isScript: Bool { self == .shellScript || self == .appleScript }
+    
     public var iconName: String {
         switch self {
         case .plainText: return "text.alignleft"
@@ -180,5 +182,18 @@ public struct Snippet: Identifiable, Codable, Hashable, Sendable {
             return abbreviation
         }
         return prefix + abbreviation
+    }
+    
+    /// What you actually type to expand this snippet: its abbreviation with the group's prefix.
+    /// Empty when there is no abbreviation yet, even if the group has a prefix.
+    public func trigger(in groups: [SnippetGroup]) -> String {
+        trigger(withGroupPrefix: groups.first { $0.id == groupId }?.prefix ?? "")
+    }
+    
+    /// An empty abbreviation, or just the group prefix, is unfinished: matching it would make the
+    /// snippet fire on every ";" typed.
+    public func trigger(withGroupPrefix prefix: String) -> String {
+        guard !abbreviation.isEmpty, abbreviation != prefix else { return "" }
+        return effectiveAbbreviation(withGroupPrefix: prefix)
     }
 }

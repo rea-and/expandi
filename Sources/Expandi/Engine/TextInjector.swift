@@ -21,14 +21,25 @@ public final class TextInjector: @unchecked Sendable {
     
     private let queue = DispatchQueue(label: "app.expandi.injector", qos: .userInteractive)
     
-    public init() {}
+    private let clipboard: ClipboardKeeper
+    private let postEvent: @Sendable (CGEvent) -> Void
     
+    /// Tests pass their own pasteboard and event handler, so nothing is typed for real.
+    init(pasteboard: NSPasteboard = .general, postEvent: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) {
+        clipboard = ClipboardKeeper(pasteboard: pasteboard)
+        self.postEvent = postEvent
+    }
+    
+    public enum Step: Sendable {
+        case text(String, rtf: Data?)
+        case key(String)
+    }
+    
+    /// Deletes `backspaceCount` characters, then performs `steps` in order. Runs on its own queue.
     public func inject(
-        text: String,
-        rtf: Data? = nil,
+        steps: [Step],
         backspaceCount: Int,
         cursorOffsetFromEnd: Int? = nil,
-        keyPresses: [String] = [],
         delayMs: Int = 10,
         clipboardRestoreDelayMs: Int = 600,
         completion: (@Sendable () -> Void)? = nil
@@ -36,10 +47,10 @@ public final class TextInjector: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.injectingState.withLock { $0 = true }
-            logExpandi("TextInjector: Starting injection (backspaces=\(backspaceCount), textLen=\(text.count), cursorOffset=\(String(describing: cursorOffsetFromEnd)))")
+            logExpandi("TextInjector: Starting injection (backspaces=\(backspaceCount), steps=\(steps.count))")
             
             defer {
-                // Allow a brief moment before re-enabling buffer capture
+                // Allow the target app a brief moment to catch up
                 usleep(useconds_t(max(delayMs * 1500, 40_000)))
                 self.injectingState.withLock { $0 = false }
                 logExpandi("TextInjector: Finished injection")
@@ -48,19 +59,30 @@ public final class TextInjector: @unchecked Sendable {
             
             let source = CGEventSource(stateID: .combinedSessionState)
             
-            // 1. Send EXACT number of backspaces to delete the trigger abbreviation
-            if backspaceCount > 0 {
-                for _ in 0..<backspaceCount {
-                    self.postBackspace(source: source)
-                    usleep(useconds_t(max(delayMs * 800, 6_000)))
-                }
-            }
+            // 1. Delete the trigger abbreviation (or, for undo, the expansion)
+            self.deleteBackward(backspaceCount, delayMs: delayMs, source: source)
             
             // 2. Pause to allow the active text editor to update its caret position
             usleep(useconds_t(max(delayMs * 3000, 35_000)))
             
-            // 3. Paste the expansion text via pasteboard
-            self.pasteText(text: text, rtf: rtf, source: source, restoreAfterMs: clipboardRestoreDelayMs)
+            // 3. Paste text and press keys in the order the snippet has them
+            var lastPaste: Date?
+            for step in steps {
+                switch step {
+                case .text(let text, let rtf):
+                    // The app reads the clipboard when it gets to the ⌘V, so don't replace it too soon.
+                    if let lastPaste {
+                        let wait = Double(max(delayMs * 10, 250)) / 1000 + lastPaste.timeIntervalSinceNow
+                        if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+                    }
+                    self.pasteText(text: text, rtf: rtf, source: source, restoreAfterMs: clipboardRestoreDelayMs)
+                    lastPaste = Date()
+                case .key(let name):
+                    usleep(useconds_t(max(delayMs * 2000, 25_000)))
+                    if let code = Self.keyCode(named: name) { self.postKey(keyCode: code, flags: [], source: source) }
+                    usleep(useconds_t(max(delayMs * 1000, 10_000)))
+                }
+            }
             
             // 4. Handle cursor repositioning if {{cursor}} macro was present
             if let offset = cursorOffsetFromEnd, offset > 0 {
@@ -70,50 +92,58 @@ public final class TextInjector: @unchecked Sendable {
                     usleep(useconds_t(2000))
                 }
             }
-            
-            // 5. Handle additional simulated key presses (e.g. Tab, Return)
-            if !keyPresses.isEmpty {
-                usleep(useconds_t(max(delayMs * 2000, 25_000)))
-                for key in keyPresses {
-                    switch key.lowercased() {
-                    case "tab":
-                        self.postKey(keyCode: 0x30, flags: [], source: source)
-                    case "return", "enter":
-                        self.postKey(keyCode: 0x24, flags: [], source: source)
-                    case "esc", "escape":
-                        self.postKey(keyCode: 0x35, flags: [], source: source)
-                    default:
-                        break
-                    }
-                    usleep(useconds_t(max(delayMs * 1000, 10_000)))
-                }
-            }
         }
+    }
+    
+    static func keyCode(named name: String) -> CGKeyCode? {
+        HotkeyManager.keyCodes[name].map { CGKeyCode($0) }
     }
     
     // MARK: - Clipboard Paste Injection
     
+    /// The text the user has copied, even while an expansion is briefly using the clipboard.
+    public func userClipboardText() -> String? { clipboard.userText() }
+    
+    /// Puts the user's clipboard back now instead of after the delay. Called on quit.
+    public func restoreClipboardNow() { clipboard.restoreNow() }
+    
     private func pasteText(text: String, rtf: Data?, source: CGEventSource?, restoreAfterMs: Int) {
-        let pasteboard = NSPasteboard.general
-        let snapshot = ClipboardSnapshot.capture(from: pasteboard)
-        let ourChangeCount = ClipboardSnapshot.writeTransient(text, rtf: rtf, to: pasteboard)
+        let token = clipboard.lend(text, rtf: rtf)
         
         // Post Cmd+V sequence cleanly to hardware event stream
         postCmdV(source: source)
         
-        // Restore the previous clipboard (every item and type) once the target app has read it,
-        // unless something else has written to the clipboard in the meantime.
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(100, restoreAfterMs))) {
-            let general = NSPasteboard.general
-            if general.changeCount == ourChangeCount {
-                snapshot.restore(to: general)
-            }
+        // Restore the previous clipboard (every item and type) once the target app has read it
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(max(100, restoreAfterMs))) { [clipboard] in
+            clipboard.giveBack(token)
         }
     }
     
     // MARK: - Synthetic Key Events
     
-    private func postBackspace(source: CGEventSource?) {
+    /// Sends a key the user pressed that was held back, marked so the keyboard monitor ignores it.
+    func send(_ key: HeldKey) {
+        post(key.event)
+        if let up = key.event.copy() {
+            up.type = .keyUp
+            post(up)
+        }
+    }
+    
+    private func deleteBackward(_ count: Int, delayMs: Int, source: CGEventSource?) {
+        // Undoing a long expansion at the careful pace used for abbreviations would take ~10 s per 1,000 characters.
+        let isLong = count > 40
+        for i in 0..<max(0, count) {
+            postBackspace(source: source, holdTime: isLong ? 200 : 1_500)
+            if isLong {
+                usleep(i % 25 == 24 ? 8_000 : 800)
+            } else {
+                usleep(useconds_t(max(delayMs * 800, 6_000)))
+            }
+        }
+    }
+    
+    private func postBackspace(source: CGEventSource?, holdTime: useconds_t) {
         // Virtual key 0x33 is Delete / Backspace
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0x33, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0x33, keyDown: false) else {
@@ -124,7 +154,7 @@ public final class TextInjector: @unchecked Sendable {
         
         // Post exactly once to the system hardware event tap
         post(down)
-        usleep(1_500)
+        usleep(holdTime)
         post(up)
     }
     
@@ -159,7 +189,7 @@ public final class TextInjector: @unchecked Sendable {
     
     private func post(_ event: CGEvent) {
         event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventMarker)
-        event.post(tap: .cghidEventTap)
+        postEvent(event)
     }
     
     private func postKey(keyCode: CGKeyCode, flags: CGEventFlags, source: CGEventSource?) {
@@ -179,6 +209,53 @@ public final class TextInjector: @unchecked Sendable {
 }
 
 
+/// Borrows the clipboard for pasting and gives the user's content back afterwards. When expansions
+/// overlap, the content from before the first one is kept, not the previous expansion's text.
+final class ClipboardKeeper: @unchecked Sendable {
+    private let lock = NSLock()
+    private let pasteboard: NSPasteboard
+    private var userContent: ClipboardSnapshot?
+    private var ourChangeCount: Int?
+    
+    init(pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
+    
+    /// True while the clipboard holds text we put there. False once anyone else has written to it.
+    private var isLent: Bool { userContent != nil && pasteboard.changeCount == ourChangeCount }
+    
+    /// Puts `text` on the clipboard and returns a token for `giveBack`.
+    func lend(_ text: String, rtf: Data? = nil) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        if !isLent { userContent = ClipboardSnapshot.capture(from: pasteboard) }
+        let count = ClipboardSnapshot.writeTransient(text, rtf: rtf, to: pasteboard)
+        ourChangeCount = count
+        return count
+    }
+    
+    /// Restores the user's content, unless a later expansion still needs the clipboard.
+    func giveBack(_ token: Int) {
+        lock.lock(); defer { lock.unlock() }
+        if ourChangeCount == token { restore() }
+    }
+    
+    func restoreNow() {
+        lock.lock(); defer { lock.unlock() }
+        restore()
+    }
+    
+    func userText() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return isLent ? userContent?.text : pasteboard.string(forType: .string)
+    }
+    
+    private func restore() {
+        if isLent { userContent?.restore(to: pasteboard) }
+        userContent = nil
+        ourChangeCount = nil
+    }
+}
+
 /// A full copy of a pasteboard's items (all types, not just plain text) that can be put back later.
 public struct ClipboardSnapshot: @unchecked Sendable {
     /// Markers from nspasteboard.org that clipboard managers honour: don't record, don't display.
@@ -189,6 +266,11 @@ public struct ClipboardSnapshot: @unchecked Sendable {
     let items: [[NSPasteboard.PasteboardType: Data]]
     
     public var isEmpty: Bool { items.isEmpty }
+    
+    /// The plain text in the snapshot, if any.
+    public var text: String? {
+        items.lazy.compactMap { $0[.string] }.first.flatMap { String(data: $0, encoding: .utf8) }
+    }
     
     public static func capture(from pasteboard: NSPasteboard) -> ClipboardSnapshot {
         let items = (pasteboard.pasteboardItems ?? []).map { item in

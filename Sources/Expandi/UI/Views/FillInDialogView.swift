@@ -2,27 +2,37 @@ import SwiftUI
 
 public struct FillInDialogView: View {
     let snippet: Snippet
+    let trigger: String
     let allSnippets: [Snippet]
+    let groups: [SnippetGroup]
+    let confirmTitle: String
     let onConfirm: ([String: String]) -> Void
     let onCancel: () -> Void
     
     @State private var values: [String: String] = [:]
     @State private var dateValues: [String: Date] = [:]
+    @FocusState private var focusedField: String?
     private let fields: [FillInField]
     
     public init(
         snippet: Snippet,
+        trigger: String,
         allSnippets: [Snippet],
+        groups: [SnippetGroup],
         rememberedValues: [String: String] = [:],
+        confirmTitle: String = "Expand & Insert",
         onConfirm: @escaping ([String: String]) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.snippet = snippet
+        self.trigger = trigger
         self.allSnippets = allSnippets
+        self.groups = groups
+        self.confirmTitle = confirmTitle
         self.onConfirm = onConfirm
         self.onCancel = onCancel
         
-        let extracted = MacroEvaluator.shared.extractFillInFields(from: snippet.content)
+        let extracted = MacroEvaluator.shared.fillInFields(for: snippet, allSnippets: allSnippets, groups: groups)
         self.fields = extracted
         
         var initialValues: [String: String] = [:]
@@ -56,6 +66,7 @@ public struct FillInDialogView: View {
             snippet: snippet,
             fillInValues: currentMap,
             allSnippets: allSnippets,
+            groups: groups,
             allowScripts: false
         )
         return result.text
@@ -72,7 +83,7 @@ public struct FillInDialogView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(snippet.title)
                         .font(.headline)
-                    Text("Fill in fields to expand '\(snippet.abbreviation)'")
+                    Text(trigger.isEmpty ? "Fill in the fields" : "Fill in fields to expand '\(trigger)'")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -104,6 +115,7 @@ public struct FillInDialogView: View {
                                 ))
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 13))
+                                .focused($focusedField, equals: field.id)
                                 
                             case .multiLine:
                                 TextEditor(text: Binding(
@@ -111,6 +123,8 @@ public struct FillInDialogView: View {
                                     set: { values[field.id] = $0 }
                                 ))
                                 .font(.system(size: 12))
+                                .focused($focusedField, equals: field.id)
+                                .accessibilityLabel(field.label)
                                 .frame(height: 70)
                                 .padding(4)
                                 .background(Color.secondary.opacity(0.08))
@@ -194,10 +208,11 @@ public struct FillInDialogView: View {
                     .foregroundStyle(.secondary)
                 
                 ScrollView {
-                    Text(liveEvaluatedText)
-                        .font(.system(size: 11, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .foregroundStyle(.primary)
+                    SnippetPreviewText(
+                        text: liveEvaluatedText,
+                        isRichText: snippet.type == .formatted,
+                        font: .system(size: 11, design: .monospaced)
+                    )
                 }
                 .frame(height: 70)
                 .padding(8)
@@ -218,30 +233,49 @@ public struct FillInDialogView: View {
                 
                 Spacer()
                 
-                Button("Expand & Insert") {
-                    var finalValues = values
-                    for field in fields where field.type == .datePicker {
-                        if let date = dateValues[field.id] {
-                            let formatter = DateFormatter()
-                            formatter.dateFormat = field.dateFormat
-                            finalValues[field.id] = formatter.string(from: date)
-                        }
-                    }
-                    onConfirm(finalValues)
+                if fields.contains(where: { $0.type == .multiLine }) {
+                    Text("⌘↵ from any field")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+                
+                Button(confirmTitle, action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    // Return adds a line in multi-line fields, so ⌘Return has to work as well
+                    .background(
+                        Button("", action: confirm)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    )
             }
             .padding(14)
             .background(.bar)
         }
         .frame(width: 500)
+        .onAppear {
+            // Start in the first field that takes typing
+            focusedField = fields.first { $0.type == .singleLine || $0.type == .multiLine }?.id
+        }
         .background(
             ZStack {
                 VisualEffectView(material: .popover, blendingMode: .behindWindow)
                 Color(NSColor.windowBackgroundColor).opacity(0.85)
             }
         )
+    }
+    
+    private func confirm() {
+        var finalValues = values
+        for field in fields where field.type == .datePicker {
+            if let date = dateValues[field.id] {
+                let formatter = DateFormatter()
+                formatter.dateFormat = field.dateFormat
+                finalValues[field.id] = formatter.string(from: date)
+            }
+        }
+        onConfirm(finalValues)
     }
     
     @ViewBuilder

@@ -52,6 +52,33 @@ public final class Importer: Sendable {
         }
     }
     
+    /// Text of a CSV file. Spreadsheet apps also write UTF-16 and, for older exports, Windows Latin 1.
+    static func decodeText(_ data: Data) throws -> String {
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]), let text = String(data: data, encoding: .utf16) { return text }
+        if let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252) { return text }
+        throw CocoaError(.fileReadUnknownStringEncoding)
+    }
+    
+    // MARK: - Duplicates
+    
+    /// Existing snippet typed the same way as an imported one.
+    private static func duplicateIndex(of trigger: String, in snippets: [Snippet], groups: [SnippetGroup]) -> Int? {
+        let prefixes = Dictionary(groups.map { ($0.id, $0.prefix) }, uniquingKeysWith: { a, _ in a })
+        return snippets.firstIndex { !$0.isDeleted && $0.trigger(withGroupPrefix: prefixes[$0.groupId] ?? "") == trigger }
+    }
+    
+    /// A free abbreviation for a copy: ";sig" → ";2sig". The number goes in front because the original
+    /// expands as soon as ";sig" is typed, so anything longer that starts with it could never be typed.
+    static func copyAbbreviation(of trigger: String, in snippets: [Snippet], groups: [SnippetGroup]) -> String {
+        let prefixes = Dictionary(groups.map { ($0.id, $0.prefix) }, uniquingKeysWith: { a, _ in a })
+        let taken = Set(snippets.lazy.filter { !$0.isDeleted }.map { $0.trigger(withGroupPrefix: prefixes[$0.groupId] ?? "").lowercased() })
+        let symbols = trigger.prefix { !$0.isLetter && !$0.isNumber }
+        let rest = trigger.dropFirst(symbols.count)
+        var number = 2
+        while taken.contains("\(symbols)\(number)\(rest)".lowercased()) { number += 1 }
+        return "\(symbols)\(number)\(rest)"
+    }
+    
     // MARK: - JSON Import
     
     public func importJSON(
@@ -96,9 +123,14 @@ public final class Importer: Sendable {
         
         for var snippet in importedSnippets {
             let targetGroupId = groupMap[snippet.groupId] ?? defaultGroupId
+            let importedPrefix = importedGroups.first { $0.id == snippet.groupId }?.prefix ?? ""
+            let targetPrefix = existingGroups.first { $0.id == targetGroupId }?.prefix ?? ""
+            // Merging into a group with another prefix must not change what is typed.
+            if importedPrefix != targetPrefix { snippet.abbreviation = snippet.trigger(withGroupPrefix: importedPrefix) }
             snippet.groupId = targetGroupId
+            let trigger = snippet.trigger(withGroupPrefix: targetPrefix)
             
-            if let existingIndex = existingSnippets.firstIndex(where: { $0.abbreviation == snippet.abbreviation && !$0.isDeleted }) {
+            if !trigger.isEmpty, let existingIndex = Self.duplicateIndex(of: trigger, in: existingSnippets, groups: existingGroups) {
                 switch resolutionMode {
                 case .skipDuplicates:
                     skipped += 1
@@ -111,7 +143,7 @@ public final class Importer: Sendable {
                 case .keepBoth:
                     snippet.id = UUID()
                     snippet.title = "\(snippet.title) (Imported)"
-                    snippet.abbreviation = "\(snippet.abbreviation)_imp"
+                    snippet.abbreviation = Self.copyAbbreviation(of: trigger, in: existingSnippets, groups: existingGroups)
                     snippet.updatedAt = Date()
                     existingSnippets.append(snippet)
                     snippetsAdded += 1
@@ -176,7 +208,7 @@ public final class Importer: Sendable {
         if let found = existingGroups.first(where: { $0.name.lowercased() == groupName.lowercased() }) {
             group = found
         } else {
-            let newGroup = SnippetGroup(name: groupName, iconName: "folder.fill", prefix: ";")
+            let newGroup = SnippetGroup(name: groupName, iconName: "folder.fill", prefix: "")
             existingGroups.append(newGroup)
             group = newGroup
             groupsAdded += 1
@@ -217,11 +249,13 @@ public final class Importer: Sendable {
                 rawTitle = rawAbbr
             }
             
-            let convertedContent = convertLegacyMacros(rawContent)
+            // Files like this come from other expanders, where every "%d" is a date.
+            let convertedContent = MacroEvaluator.replaceStrftimeTokens(in: convertLegacyMacros(rawContent), always: true) { "{{date:\($0)}}" }
             let isFormatted = rawContent.contains("<span") || rawContent.contains("<div") || rawContent.contains("<br")
             let snippetType: SnippetType = isFormatted ? .formatted : .plainText
             
-            if let existingIndex = existingSnippets.firstIndex(where: { $0.abbreviation == rawAbbr && !$0.isDeleted }) {
+            let trigger = Snippet(title: "", abbreviation: rawAbbr, content: "", groupId: group.id).trigger(withGroupPrefix: group.prefix)
+            if let existingIndex = Self.duplicateIndex(of: trigger, in: existingSnippets, groups: existingGroups) {
                 switch resolutionMode {
                 case .skipDuplicates:
                     skipped += 1
@@ -236,7 +270,7 @@ public final class Importer: Sendable {
                 case .keepBoth:
                     let newSnippet = Snippet(
                         title: "\(rawTitle) (Copy)",
-                        abbreviation: "\(rawAbbr)_imp",
+                        abbreviation: Self.copyAbbreviation(of: trigger, in: existingSnippets, groups: existingGroups),
                         content: convertedContent,
                         groupId: group.id,
                         type: snippetType
@@ -297,7 +331,7 @@ public final class Importer: Sendable {
             if let found = existingGroups.first(where: { $0.name.lowercased() == finalGroupName.lowercased() }) {
                 group = found
             } else {
-                let newGroup = SnippetGroup(name: finalGroupName, iconName: "folder.fill", prefix: ";")
+                let newGroup = SnippetGroup(name: finalGroupName, iconName: "folder.fill", prefix: "")
                 existingGroups.append(newGroup)
                 group = newGroup
                 groupsAdded += 1
@@ -329,7 +363,8 @@ public final class Importer: Sendable {
             let notes = (notesIdx != nil && row.count > notesIdx!) ? row[notesIdx!] : ""
             let convertedContent = convertLegacyMacros(rawContent)
             
-            if let existingIndex = existingSnippets.firstIndex(where: { $0.abbreviation == abbr && !$0.isDeleted }) {
+            let trigger = Snippet(title: "", abbreviation: abbr, content: "", groupId: group.id).trigger(withGroupPrefix: group.prefix)
+            if let existingIndex = Self.duplicateIndex(of: trigger, in: existingSnippets, groups: existingGroups) {
                 switch resolutionMode {
                 case .skipDuplicates:
                     skipped += 1
@@ -348,7 +383,7 @@ public final class Importer: Sendable {
                 case .keepBoth:
                     let newSnippet = Snippet(
                         title: "\(title) (Copy)",
-                        abbreviation: "\(abbr)_imp",
+                        abbreviation: Self.copyAbbreviation(of: trigger, in: existingSnippets, groups: existingGroups),
                         content: convertedContent,
                         notes: notes,
                         groupId: group.id,
@@ -431,15 +466,20 @@ public final class Importer: Sendable {
                 let parts = params.components(separatedBy: ":")
                 var name = "Choice"
                 var options: [String] = []
+                var defaultOption = ""
                 for p in parts {
                     if p.starts(with: "name=") {
                         name = String(p.dropFirst("name=".count))
+                    } else if p.starts(with: "default=") {
+                        // The default is itself one of the choices
+                        defaultOption = String(p.dropFirst("default=".count))
+                        options.append(defaultOption)
                     } else if !p.contains("=") {
                         options.append(p)
                     }
                 }
                 let opts = options.joined(separator: ",")
-                result = (result as NSString).replacingCharacters(in: match.range, with: "{{choice:\(name):\(opts)}}")
+                result = (result as NSString).replacingCharacters(in: match.range, with: "{{choice:\(name):\(opts)\(defaultOption.isEmpty ? "" : ":default=\(defaultOption)")}}")
             }
         }
         

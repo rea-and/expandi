@@ -3,14 +3,20 @@ import SwiftUI
 public struct OnboardingWelcomeView: View {
     let onChooseStarterPack: () -> Void
     let onChooseEmpty: () -> Void
+    /// Set when there already is a library: leaves everything as it is.
+    let onKeepLibrary: (() -> Void)?
     
+    /// What to do once the user agrees to replace the existing library.
+    @State private var pendingReplacement: (() -> Void)? = nil
     @State private var hoveredCard: Int? = nil
     @ObservedObject private var store = SnippetStore.shared
     
     public init(
         onChooseStarterPack: @escaping () -> Void,
-        onChooseEmpty: @escaping () -> Void
+        onChooseEmpty: @escaping () -> Void,
+        onKeepLibrary: (() -> Void)? = nil
     ) {
+        self.onKeepLibrary = onKeepLibrary
         self.onChooseStarterPack = onChooseStarterPack
         self.onChooseEmpty = onChooseEmpty
     }
@@ -44,6 +50,7 @@ public struct OnboardingWelcomeView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 10)
             
@@ -72,12 +79,13 @@ public struct OnboardingWelcomeView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     
                     Spacer()
                     
                     Button {
-                        onChooseStarterPack()
+                        choose(onChooseStarterPack)
                     } label: {
                         HStack {
                             Spacer()
@@ -124,12 +132,13 @@ public struct OnboardingWelcomeView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     
                     Spacer()
                     
                     Button {
-                        onChooseEmpty()
+                        choose(onChooseEmpty)
                     } label: {
                         HStack {
                             Spacer()
@@ -166,17 +175,35 @@ public struct OnboardingWelcomeView: View {
             .toggleStyle(.checkbox)
             .font(.system(size: 12))
             
+            if let onKeepLibrary {
+                Button("Keep My Current Library", action: onKeepLibrary)
+                    .keyboardShortcut(.cancelAction)
+            }
+            
             // Footer Info
             HStack(spacing: 6) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 11))
                 Text("You can change your starter library or restore factory defaults anytime in Preferences > Advanced.")
+                    .fixedSize(horizontal: false, vertical: true)
                     .font(.system(size: 11))
             }
             .foregroundStyle(.secondary)
             .padding(.bottom, 6)
         }
         .padding(28)
-        .frame(width: 580, height: 470)
+        .frame(width: 580, height: onKeepLibrary == nil ? 505 : 550)
+        .alert("Replace your current library?", isPresented: Binding(
+            get: { pendingReplacement != nil }, set: { if !$0 { pendingReplacement = nil } }
+        )) {
+            Button("Cancel", role: .cancel) {}
+            Button("Replace", role: .destructive) { [pendingReplacement] in pendingReplacement?() }
+        } message: {
+            Text("Your snippets and groups will be removed. A copy is saved first, and you can restore it in Preferences > Advanced.")
+        }
+    }
+    
+    private func choose(_ action: @escaping () -> Void) {
+        if onKeepLibrary == nil { action() } else { pendingReplacement = action }
     }
 }

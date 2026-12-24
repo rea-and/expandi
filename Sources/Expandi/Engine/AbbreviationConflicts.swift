@@ -8,14 +8,15 @@ public enum AbbreviationIssue: Equatable, Sendable {
     /// An immediate snippet fires while this abbreviation is still being typed (";sig" blocks ";sig2").
     case shadowed(by: Snippet)
 
-    public var message: String {
+    /// `trigger` gives the text to show for the other snippet: what you type, group prefix included.
+    public func message(trigger: (Snippet) -> String = { $0.abbreviation }) -> String {
         switch self {
         case .empty:
             return "Set an abbreviation to enable this snippet."
         case .duplicate(let other):
             return "Same abbreviation as “\(other.title)”."
         case .shadowed(let other):
-            return "Never expands: “\(other.abbreviation)” (\(other.title)) expands first while you type this."
+            return "Never expands: “\(trigger(other))” (\(other.title)) expands first while you type this."
         }
     }
 }
@@ -29,18 +30,19 @@ public enum AbbreviationConflicts {
     ) -> [AbbreviationIssue] {
         let groupsById = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         func full(_ s: Snippet) -> String {
-            s.effectiveAbbreviation(withGroupPrefix: groupsById[s.groupId]?.prefix ?? "").lowercased()
+            s.trigger(withGroupPrefix: groupsById[s.groupId]?.prefix ?? "").lowercased()
         }
         func isActive(_ s: Snippet) -> Bool {
             !s.isDeleted && (groupsById[s.groupId]?.isEnabled ?? true)
         }
 
-        guard !snippet.abbreviation.isEmpty else { return [.empty] }
         let mine = full(snippet)
+        guard !mine.isEmpty else { return [.empty] }
         var issues: [AbbreviationIssue] = []
 
-        for other in snippets where other.id != snippet.id && isActive(other) && !other.abbreviation.isEmpty {
+        for other in snippets where other.id != snippet.id && isActive(other) {
             let theirs = full(other)
+            guard !theirs.isEmpty else { continue }
             if theirs == mine {
                 issues.append(.duplicate(of: other))
                 continue

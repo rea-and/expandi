@@ -11,6 +11,7 @@ public struct ImportExportView: View {
     @State private var selectedGroupId: UUID? = nil
     
     @State private var importResolution: ImportResolutionMode = .keepBoth
+    @State private var exportStatus: (message: String, isError: Bool)? = nil
     @State private var importStatusMessage: String? = nil
     @State private var isSuccess: Bool = true
     
@@ -85,10 +86,16 @@ public struct ImportExportView: View {
                 Picker("Group", selection: $selectedGroupId) {
                     Text("All Groups and Snippets").tag(UUID?.none)
                     Divider()
-                    ForEach(store.groups) { group in
+                    ForEach(store.sortedGroups) { group in
                         Label(group.name, systemImage: group.iconName).tag(UUID?.some(group.id))
                     }
                 }
+            }
+            
+            if let exportStatus {
+                Label(exportStatus.message, systemImage: exportStatus.isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(exportStatus.isError ? .red : .green)
             }
             
             Spacer()
@@ -182,8 +189,9 @@ public struct ImportExportView: View {
                     let csv = Exporter.shared.exportCSV(groups: groupsToExport, snippets: snippetsToExport)
                     try csv.write(to: url, atomically: true, encoding: .utf8)
                 }
+                exportStatus = ("Exported \(snippetsToExport.count) snippets to \(url.lastPathComponent).", false)
             } catch {
-                print("Expandi: Export error: \(error)")
+                exportStatus = ("Export failed: \(error.localizedDescription)", true)
             }
         }
     }
@@ -204,7 +212,7 @@ public struct ImportExportView: View {
                 var newSnippets = store.snippets
                 let result: ImportResult
                 if url.pathExtension.lowercased() == "csv" {
-                    let csvString = try String(contentsOf: url, encoding: .utf8)
+                    let csvString = try Importer.decodeText(Data(contentsOf: url))
                     result = Importer.shared.importCSV(
                         csvString: csvString,
                         into: &newGroups,
@@ -239,6 +247,7 @@ public struct ImportExportView: View {
                 }
                 
                 let previousIds = Set(store.snippets.map(\.id))
+                if importResolution == .overwrite { store.saveSafetyCopy(before: "import") }
                 store.groups = newGroups
                 store.snippets = newSnippets
                 store.saveAll()
@@ -249,7 +258,7 @@ public struct ImportExportView: View {
                 self.isSuccess = true
                 var message = "Successfully imported \(result.snippetsImported - skippedCode) snippets and \(result.groupsImported) new groups."
                 if skippedCode > 0 { message += " Skipped \(skippedCode) that run code." }
-                if conflicting > 0 { message += " \(conflicting) imported abbreviation\(conflicting == 1 ? "" : "s") clash with existing ones: look for the warning in the editor." }
+                if conflicting > 0 { message += " \(conflicting) imported abbreviation\(conflicting == 1 ? "" : "s") clash\(conflicting == 1 ? "es" : "") with existing ones: look for the warning in the editor." }
                 self.importStatusMessage = message
             } catch {
                 self.isSuccess = false

@@ -19,6 +19,7 @@ public final class AppState: ObservableObject {
     @Published public var selectedSidebarItem: SidebarSelection = .all
     @Published public var selectedSnippetId: UUID? = nil
     @Published public var searchText: String = ""
+    @Published public var typeFilter: SnippetType? = nil
     @Published public var sortOrder: SortOrder = .abbreviation
     @Published public var activeSheet: ActiveSheet? = nil
     
@@ -33,9 +34,6 @@ public final class AppState: ObservableObject {
     }
     
     public enum ActiveSheet: Identifiable {
-        case newSnippet(groupId: UUID?)
-        case newGroup
-        case editGroup(SnippetGroup)
         case settings
         case stats
         case importExport
@@ -44,9 +42,6 @@ public final class AppState: ObservableObject {
         
         public var id: String {
             switch self {
-            case .newSnippet: return "newSnippet"
-            case .newGroup: return "newGroup"
-            case .editGroup(let g): return "editGroup_\(g.id)"
             case .settings: return "settings"
             case .stats: return "stats"
             case .importExport: return "importExport"
@@ -57,4 +52,17 @@ public final class AppState: ObservableObject {
     }
     
     public init() {}
+    
+    /// Creates a snippet in `groupId`, or in the group being viewed, and shows it in the editor.
+    public func createSnippet(in groupId: UUID? = nil, store: SnippetStore = .shared) {
+        var target = groupId
+        if target == nil, case .group(let selected) = selectedSidebarItem { target = selected }
+        let snippet = store.createSnippet(in: target)
+        
+        // Make sure the new snippet is in the list: it can't be in Favorites, a tag, the trash or a search.
+        if selectedSidebarItem != .group(snippet.groupId) { selectedSidebarItem = groupId == nil ? .all : .group(snippet.groupId) }
+        searchText = ""
+        typeFilter = nil
+        selectedSnippetId = snippet.id
+    }
 }

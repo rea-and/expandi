@@ -29,29 +29,15 @@ public struct ExpandiApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Snippet") {
-                    let fallback = store.ensureDefaultGroupExists()
-                    let currentGroupId: UUID
-                    if case .group(let gid) = appState.selectedSidebarItem, store.groups.contains(where: { $0.id == gid }) {
-                        currentGroupId = gid
-                    } else {
-                        currentGroupId = fallback.id
-                    }
-                    let prefix = store.group(for: currentGroupId)?.prefix ?? ";"
-                    let newSnippet = Snippet(
-                        title: "New Snippet",
-                        abbreviation: "\(prefix)abbr\(Int.random(in: 10...99))",
-                        content: "",
-                        groupId: currentGroupId
-                    )
-                    store.addSnippet(newSnippet)
-                    appState.selectedSnippetId = newSnippet.id
+                    appDelegate.openMainWindow()
+                    appState.createSnippet()
                 }
                 .keyboardShortcut("n", modifiers: .command)
                 
-                Button("Quick Search Snippets...") {
+                // The shortcut is global and set by the user, so it is only shown here, not assigned.
+                Button("Quick Search Snippets (\(HotkeyManager.displayString(for: store.settings.quickSearchHotkey)))...") {
                     appDelegate.toggleQuickSearchHUD()
                 }
-                .keyboardShortcut(" ", modifiers: .option)
             }
             
             CommandGroup(replacing: .appInfo) {

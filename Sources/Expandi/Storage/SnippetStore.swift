@@ -197,18 +197,51 @@ public final class SnippetStore: ObservableObject {
         }
     }
     
+    // MARK: - Safety Copies
+    
+    public let maxSafetyCopies = 10
+    
+    /// Copies made right before something replaced or deleted the library, newest first.
+    public func listSafetyCopies() -> [URL] {
+        let files = (try? fileManager.contentsOfDirectory(at: backupsDirectory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files
+            .filter { $0.lastPathComponent.hasPrefix("before-") && $0.pathExtension == "json" }
+            .map { url in
+                (url: url,
+                 stamp: String(url.deletingPathExtension().lastPathComponent.suffix(15)),
+                 written: (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast)
+            }
+            // Names only go down to the second; the file date orders copies made within one
+            .sorted { ($0.stamp, $0.written) > ($1.stamp, $1.written) }
+            .map(\.url)
+    }
+    
+    /// Saves the whole library, trash included, before a destructive action. The daily backup may be
+    /// hours old by then. `action` names the file: "before-reset-20261224-130000.json".
+    func saveSafetyCopy(before action: String) {
+        guard !snippets.isEmpty else { return }
+        do {
+            try fileManager.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
+            let data = try Exporter.shared.exportJSON(groups: groups, snippets: snippets, includeDeleted: true)
+            let stamp = Self.timestampFormatter.string(from: Date())
+            var url = backupsDirectory.appendingPathComponent("before-\(action)-\(stamp).json")
+            if fileManager.fileExists(atPath: url.path) {
+                url = backupsDirectory.appendingPathComponent("before-\(action)-\(UUID().uuidString.prefix(4))-\(stamp).json")
+            }
+            try data.write(to: url, options: .atomic)
+            for old in listSafetyCopies().dropFirst(maxSafetyCopies) { try? fileManager.removeItem(at: old) }
+        } catch {
+            logExpandiError("SnippetStore: safety copy failed: \(error)")
+        }
+    }
+    
     /// Replaces the current library with the contents of a backup. Today's state is backed up first.
     public func restoreBackup(at url: URL) throws {
         let data = try Data(contentsOf: url)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let package = try decoder.decode(ExpandiPackage.self, from: data)
-        // Keep a copy of what is being replaced
-        let safety = backupsDirectory.appendingPathComponent("before-restore-\(Self.timestampFormatter.string(from: Date())).json")
-        try? fileManager.createDirectory(at: backupsDirectory, withIntermediateDirectories: true)
-        if let current = try? Exporter.shared.exportJSON(groups: groups, snippets: snippets) {
-            try? current.write(to: safety, options: .atomic)
-        }
+        saveSafetyCopy(before: "restore")
         self.groups = package.groups
         self.snippets = package.snippets
         saveGroups()
@@ -288,7 +321,10 @@ public final class SnippetStore: ObservableObject {
             var updated = snippet
             updated.updatedAt = Date()
             snippets[index] = updated
-            saveSnippets()
+            // Called for every character typed in the editor: expand with the new version right away,
+            // but write the file once typing pauses.
+            syncKeyboardMonitorCache()
+            scheduleEditSave()
         }
     }
     
@@ -310,11 +346,13 @@ public final class SnippetStore: ObservableObject {
     
     public func permanentlyDeleteSnippet(id: UUID) {
         snippets.removeAll { $0.id == id }
+        pruneFillInHistory()
         saveSnippets()
     }
     
     public func emptyTrash() {
         snippets.removeAll { $0.isDeleted }
+        pruneFillInHistory()
         saveSnippets()
     }
     
@@ -354,7 +392,22 @@ public final class SnippetStore: ObservableObject {
     private var pendingUsageSave: DispatchWorkItem?
     public var usageSaveDelay: TimeInterval = 3
     
-    public var hasPendingSaves: Bool { pendingUsageSave != nil }
+    private var pendingEditSave: DispatchWorkItem?
+    public var editSaveDelay: TimeInterval = 0.5
+    
+    public var hasPendingSaves: Bool { pendingUsageSave != nil || pendingEditSave != nil }
+    
+    private func scheduleEditSave() {
+        pendingEditSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.pendingEditSave = nil
+                self?.saveSnippets()
+            }
+        }
+        pendingEditSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + editSaveDelay, execute: work)
+    }
     
     private func scheduleUsageSave() {
         guard pendingUsageSave == nil else { return }
@@ -365,11 +418,13 @@ public final class SnippetStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + usageSaveDelay, execute: work)
     }
     
-    /// Writes any batched usage changes now. Called on quit.
+    /// Writes any batched changes now. Called on quit.
     public func flushPendingSaves() {
-        guard let work = pendingUsageSave else { return }
-        work.cancel()
+        guard hasPendingSaves else { return }
+        pendingUsageSave?.cancel()
         pendingUsageSave = nil
+        pendingEditSave?.cancel()
+        pendingEditSave = nil
         saveSnippets()
         saveStats()
     }
@@ -395,6 +450,15 @@ public final class SnippetStore: ObservableObject {
         try? fileManager.removeItem(at: fillInHistoryURL)
     }
     
+    /// Forgets the values of snippets that no longer exist.
+    private func pruneFillInHistory() {
+        let ids = Set(snippets.map(\.id.uuidString))
+        let kept = fillInHistory.filter { ids.contains($0.key) }
+        guard kept.count != fillInHistory.count else { return }
+        fillInHistory = kept
+        saveFillInHistory()
+    }
+    
     private func saveFillInHistory() {
         do {
             let data = try JSONEncoder().encode(fillInHistory)
@@ -406,7 +470,12 @@ public final class SnippetStore: ObservableObject {
     
     // MARK: - Group Management
     
+    /// Groups in the order the sidebar shows them.
+    public var sortedGroups: [SnippetGroup] { groups.sorted { $0.orderIndex < $1.orderIndex } }
+    
     public func addGroup(_ group: SnippetGroup) {
+        var group = group
+        group.orderIndex = (groups.map(\.orderIndex).max() ?? -1) + 1
         groups.append(group)
         saveGroups()
     }
@@ -419,15 +488,19 @@ public final class SnippetStore: ObservableObject {
     }
     
     public func deleteGroup(id: UUID) {
-        // Move snippets to another group or delete them
+        // Snippets move to another group, keeping the prefix they are typed with.
+        let oldPrefix = group(for: id)?.prefix ?? ""
         groups.removeAll { $0.id == id }
         let hasSnippets = snippets.contains { $0.groupId == id }
         // Deleting the last group must not leave its snippets pointing at nothing.
         if groups.isEmpty && hasSnippets {
             groups.append(SnippetGroup.emptyDefaultGroup)
         }
-        if let fallbackGroup = groups.first {
+        if let fallbackGroup = sortedGroups.first {
             for i in snippets.indices where snippets[i].groupId == id {
+                if !snippets[i].abbreviation.isEmpty {
+                    snippets[i].abbreviation = snippets[i].effectiveAbbreviation(withGroupPrefix: oldPrefix)
+                }
                 snippets[i].groupId = fallbackGroup.id
             }
         }
@@ -437,7 +510,9 @@ public final class SnippetStore: ObservableObject {
     
     // MARK: - Onboarding & Starter Packs
     
+    /// Replaces the library with the samples. Settings and statistics are left alone.
     public func loadStarterSnippets() {
+        saveSafetyCopy(before: "starter")
         let defaults = DefaultSnippets.generateDefaultData()
         self.groups = defaults.groups
         self.snippets = defaults.snippets
@@ -446,6 +521,7 @@ public final class SnippetStore: ObservableObject {
     }
     
     public func startEmptyLibrary() {
+        saveSafetyCopy(before: "empty")
         self.groups = [SnippetGroup.emptyDefaultGroup]
         self.snippets = []
         self.settings.hasCompletedOnboarding = true
@@ -454,7 +530,7 @@ public final class SnippetStore: ObservableObject {
     
     @discardableResult
     public func ensureDefaultGroupExists() -> SnippetGroup {
-        if let existing = groups.first(where: { $0.isEnabled }) ?? groups.first {
+        if let existing = sortedGroups.first(where: { $0.isEnabled }) ?? sortedGroups.first {
             return existing
         }
         let fallback = SnippetGroup.emptyDefaultGroup
@@ -466,13 +542,18 @@ public final class SnippetStore: ObservableObject {
     // MARK: - Factory Reset & Deletion
     
     public func deleteAllSnippets() {
+        saveSafetyCopy(before: "delete-all")
         self.snippets.removeAll()
+        clearFillInHistory()
         self.stats = ExpansionStats()
         saveSnippets()
         saveStats()
     }
     
+    /// Factory reset that ends with the sample library: snippets, settings and statistics.
     public func resetToDefaults() {
+        saveSafetyCopy(before: "reset")
+        clearFillInHistory()
         let defaults = DefaultSnippets.generateDefaultData()
         self.groups = defaults.groups
         self.snippets = defaults.snippets
@@ -482,6 +563,8 @@ public final class SnippetStore: ObservableObject {
     }
     
     public func wipeEverything(reOnboard: Bool) {
+        saveSafetyCopy(before: "reset")
+        clearFillInHistory()
         if reOnboard {
             self.snippets = []
             self.groups = []
@@ -501,6 +584,28 @@ public final class SnippetStore: ObservableObject {
     
     public func group(for id: UUID) -> SnippetGroup? {
         groups.first { $0.id == id }
+    }
+    
+    /// What you type to expand the snippet, group prefix included.
+    public func trigger(for snippet: Snippet) -> String {
+        snippet.trigger(in: groups)
+    }
+    
+    /// A new, empty snippet using the default trigger and case settings. It starts with just the group's
+    /// prefix as its abbreviation, so it can't expand until one is typed.
+    @discardableResult
+    public func createSnippet(in groupId: UUID? = nil) -> Snippet {
+        let group = groupId.flatMap { self.group(for: $0) } ?? ensureDefaultGroupExists()
+        let snippet = Snippet(
+            title: "New Snippet",
+            abbreviation: group.prefix,
+            content: "",
+            groupId: group.id,
+            delimiterMode: settings.newSnippetDelimiterMode,
+            caseSensitivity: settings.newSnippetCaseSensitivity
+        )
+        addSnippet(snippet)
+        return snippet
     }
     
     public func activeSnippets() -> [Snippet] {

@@ -2,14 +2,33 @@ import Foundation
 import AppKit
 
 public struct MacroEvaluationResult: Sendable {
-    public let text: String
-    public let cursorOffsetFromEnd: Int?
-    public let keyPresses: [String]
+    /// What to do in the target app, in order: paste text, press a key.
+    public enum Step: Sendable, Equatable {
+        case text(String)
+        case key(String)
+    }
     
-    public init(text: String, cursorOffsetFromEnd: Int? = nil, keyPresses: [String] = []) {
-        self.text = text
+    public let steps: [Step]
+    /// All the text, without key presses.
+    public let text: String
+    /// Characters between {{cursor}} and the end of the text.
+    public let cursorOffsetFromEnd: Int?
+    /// False when keys are pressed after {{cursor}}: the caret can't be moved back reliably then.
+    public let canPlaceCursor: Bool
+    
+    public var keyPresses: [String] {
+        steps.compactMap { if case .key(let name) = $0 { return name } else { return nil } }
+    }
+    
+    public init(steps: [Step], cursorOffsetFromEnd: Int? = nil, canPlaceCursor: Bool = true) {
+        self.steps = steps
+        self.text = steps.map { if case .text(let t) = $0 { return t } else { return "" } }.joined()
         self.cursorOffsetFromEnd = cursorOffsetFromEnd
-        self.keyPresses = keyPresses
+        self.canPlaceCursor = canPlaceCursor
+    }
+    
+    public init(text: String) {
+        self.init(steps: text.isEmpty ? [] : [.text(text)])
     }
 }
 
@@ -18,320 +37,297 @@ public final class MacroEvaluator: Sendable {
     
     public init() {}
     
+    /// Macros can run shell commands and AppleScript, so real evaluation never happens on the main
+    /// thread: the keyboard event tap lives there and typing would stall system-wide.
+    /// Serial, so NSAppleScript is only ever used by one thread at a time.
+    static let backgroundQueue = DispatchQueue(label: "app.expandi.evaluate", qos: .userInitiated)
+    
+    private static let maxDepth = 6
+    
     // MARK: - Fill-in Extraction
     
-    /// Parses snippet content and returns all fill-in fields that require user interaction
+    /// Fill-in fields written directly in `content`, including those inside optional sections and scripts.
     public func extractFillInFields(from content: String) -> [FillInField] {
         var fields: [FillInField] = []
-        var seenIds = Set<String>()
-        
-        let pattern = #"\{\{(fill|multiline|datepicker|choice|opt):([^\}]+)\}\}"#
-        guard let regex = Self.cachedRegex(pattern, options: []) else {
-            return []
+        collectFields(in: content, snippets: [], groups: [], depth: 0, into: &fields)
+        return fields
+    }
+    
+    /// Every fill-in field needed to expand `snippet`, including those of the snippets it embeds.
+    public func fillInFields(for snippet: Snippet, allSnippets: [Snippet], groups: [SnippetGroup]) -> [FillInField] {
+        var fields: [FillInField] = []
+        collectFields(in: snippet.content, snippets: allSnippets, groups: groups, depth: 0, into: &fields)
+        return fields
+    }
+    
+    private func collectFields(
+        in content: String, snippets: [Snippet], groups: [SnippetGroup], depth: Int, into fields: inout [FillInField]
+    ) {
+        guard depth < Self.maxDepth else { return }
+        func add(_ field: FillInField) {
+            if !fields.contains(where: { $0.id == field.id }) { fields.append(field) }
         }
-        
-        let nsString = content as NSString
-        let matches = regex.matches(in: content, options: [], range: NSRange(location: 0, length: nsString.length))
-        
-        for match in matches {
-            guard match.numberOfRanges >= 3 else { continue }
-            let kind = nsString.substring(with: match.range(at: 1))
-            let rawParams = nsString.substring(with: match.range(at: 2))
-            
-            switch kind {
+        for case .macro(let call) in MacroParser.parse(content) {
+            guard let args = call.arguments else { continue }
+            switch call.name {
             case "fill":
-                let (label, defaultValue) = parseLabelAndDefault(rawParams)
-                let id = "fill_\(label)"
-                if !seenIds.contains(id) {
-                    seenIds.insert(id)
-                    fields.append(FillInField(id: id, label: label, type: .singleLine, defaultValue: defaultValue))
-                }
-                
+                let (label, def) = MacroParser.labelAndDefault(args)
+                add(FillInField(id: "fill_\(label)", label: label, type: .singleLine, defaultValue: def))
             case "multiline":
-                let (label, defaultValue) = parseLabelAndDefault(rawParams)
-                let id = "multi_\(label)"
-                if !seenIds.contains(id) {
-                    seenIds.insert(id)
-                    fields.append(FillInField(id: id, label: label, type: .multiLine, defaultValue: defaultValue))
-                }
-                
+                let (label, def) = MacroParser.labelAndDefault(args)
+                add(FillInField(id: "multi_\(label)", label: label, type: .multiLine, defaultValue: def))
             case "datepicker":
-                let parts = rawParams.components(separatedBy: ":")
-                let label = parts[0].trimmingCharacters(in: .whitespaces)
-                var format = "yyyy-MM-dd"
-                for part in parts.dropFirst() {
-                    let trimmed = part.trimmingCharacters(in: .whitespaces)
-                    if trimmed.starts(with: "format=") {
-                        format = Self.normalizeDateFormat(String(trimmed.dropFirst("format=".count)))
-                    }
-                }
-                let id = "date_\(label)"
-                if !seenIds.contains(id) {
-                    seenIds.insert(id)
-                    let formatter = Self.cachedFormatter(format: format)
-                    let defaultStr = formatter.string(from: Date())
-                    fields.append(FillInField(id: id, label: label, type: .datePicker, defaultValue: defaultStr, dateFormat: format))
-                }
-                
+                let (label, format) = MacroParser.datePicker(args)
+                let today = Self.cachedFormatter(format: format).string(from: Date())
+                add(FillInField(id: "date_\(label)", label: label, type: .datePicker, defaultValue: today, dateFormat: format))
             case "choice":
-                let parts = rawParams.components(separatedBy: ":")
-                let label = parts[0].trimmingCharacters(in: .whitespaces)
-                var options: [String] = []
-                var defaultValue = ""
-                
-                if parts.count > 1 {
-                    options = parts[1].components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                }
-                
-                for part in parts.dropFirst(2) {
-                    let trimmed = part.trimmingCharacters(in: .whitespaces)
-                    if trimmed.starts(with: "default=") {
-                        defaultValue = String(trimmed.dropFirst("default=".count)).trimmingCharacters(in: .whitespaces)
-                    }
-                }
-                if defaultValue.isEmpty, let first = options.first {
-                    defaultValue = first
-                }
-                
-                let id = "choice_\(label)"
-                if !seenIds.contains(id) {
-                    seenIds.insert(id)
-                    fields.append(FillInField(id: id, label: label, type: .choice, defaultValue: defaultValue, options: options))
-                }
-                
+                let (label, options, def) = MacroParser.choice(args)
+                add(FillInField(id: "choice_\(label)", label: label, type: .choice, defaultValue: def, options: options))
             case "opt":
-                let parts = rawParams.components(separatedBy: ":")
-                let label: String
-                let contentText: String
-                if parts.count >= 2 {
-                    label = parts[0].trimmingCharacters(in: .whitespaces)
-                    contentText = parts.dropFirst().joined(separator: ":")
-                } else {
-                    label = "Include optional section"
-                    contentText = rawParams
+                let (label, text) = MacroParser.optionalSection(args)
+                add(FillInField(id: "opt_\(label)", label: label, type: .optionalSection, defaultValue: "true", optionalContent: text))
+                collectFields(in: text, snippets: snippets, groups: groups, depth: depth + 1, into: &fields)
+            case "shell", "applescript":
+                collectFields(in: args, snippets: snippets, groups: groups, depth: depth + 1, into: &fields)
+            case "snippet":
+                if let nested = Self.findSnippet(args, in: snippets, groups: groups) {
+                    collectFields(in: nested.content, snippets: snippets, groups: groups, depth: depth + 1, into: &fields)
                 }
-                
-                let id = "opt_\(label)"
-                if !seenIds.contains(id) {
-                    seenIds.insert(id)
-                    fields.append(FillInField(id: id, label: label, type: .optionalSection, defaultValue: "true", optionalContent: contentText))
-                }
-                
             default:
                 break
             }
         }
-        
-        return fields
     }
     
-    private func parseLabelAndDefault(_ raw: String) -> (label: String, defaultValue: String) {
-        let parts = raw.components(separatedBy: ":")
-        let label = parts[0].trimmingCharacters(in: .whitespaces)
-        var defaultValue = ""
-        for part in parts.dropFirst() {
-            let trimmed = part.trimmingCharacters(in: .whitespaces)
-            if trimmed.starts(with: "default=") {
-                defaultValue = String(trimmed.dropFirst("default=".count))
+    /// Finds an embedded snippet by the abbreviation stored on it, or by its full trigger with the group prefix.
+    static func findSnippet(_ reference: String, in snippets: [Snippet], groups: [SnippetGroup]) -> Snippet? {
+        let wanted = reference.trimmingCharacters(in: .whitespaces)
+        guard !wanted.isEmpty else { return nil }
+        if let exact = snippets.first(where: { !$0.isDeleted && $0.abbreviation == wanted }) { return exact }
+        return snippets.first { !$0.isDeleted && $0.trigger(in: groups) == wanted }
+    }
+    
+    /// Whether expanding `snippet` runs AppleScript, directly or through a snippet it embeds.
+    public func runsAppleScript(_ snippet: Snippet, allSnippets: [Snippet], groups: [SnippetGroup], depth: Int = 0) -> Bool {
+        guard depth < Self.maxDepth, snippet.type != .shellScript else { return false }
+        if snippet.type == .appleScript { return true }
+        func check(_ content: String) -> Bool {
+            MacroParser.parse(content).contains { piece in
+                guard case .macro(let call) = piece, let args = call.arguments else { return false }
+                switch call.name {
+                case "applescript": return true
+                case "opt": return check(MacroParser.optionalSection(args).content)
+                case "snippet":
+                    guard let nested = Self.findSnippet(args, in: allSnippets, groups: groups) else { return false }
+                    return runsAppleScript(nested, allSnippets: allSnippets, groups: groups, depth: depth + 1)
+                default: return false
+                }
             }
         }
-        return (label, defaultValue)
+        return check(snippet.content)
     }
     
     // MARK: - Evaluation
+    
+    private struct Context {
+        let fillInValues: [String: String]
+        let snippets: [Snippet]
+        let groups: [SnippetGroup]
+        let allowScripts: Bool
+        let now = Date()
+    }
+    
+    /// Evaluated output. Text here is final: it is never scanned for macros again, so clipboard contents,
+    /// fill-in values and script output can't smuggle in macros of their own.
+    private enum Output {
+        case text(String)
+        case key(String)
+        case cursor(depth: Int)
+    }
     
     public func evaluate(
         snippet: Snippet,
         fillInValues: [String: String] = [:],
         allSnippets: [Snippet] = [],
+        groups: [SnippetGroup] = [],
         typedTrigger: String? = nil,
-        allowScripts: Bool = true,
-        depth: Int = 0
+        allowScripts: Bool = true
     ) -> MacroEvaluationResult {
-        guard depth < 6 else {
-            return MacroEvaluationResult(text: "[Recursion Limit]")
+        let context = Context(fillInValues: fillInValues, snippets: allSnippets, groups: groups, allowScripts: allowScripts)
+        var output = render(snippet, context: context, depth: 0)
+        if let typedTrigger, snippet.caseSensitivity == .adaptCase, !snippet.type.isScript {
+            output = adaptCase(output, typed: typedTrigger, stored: snippet.trigger(in: groups), abbreviation: snippet.abbreviation)
         }
-        
-        if snippet.type == .shellScript {
-            guard allowScripts else { return MacroEvaluationResult(text: Self.scriptPlaceholder(kind: "shell", code: snippet.content)) }
-            let output = executeShellCommand(snippet.content)
-            return MacroEvaluationResult(text: output)
-        } else if snippet.type == .appleScript {
-            guard allowScripts else { return MacroEvaluationResult(text: Self.scriptPlaceholder(kind: "AppleScript", code: snippet.content)) }
-            let output = executeAppleScript(snippet.content)
-            return MacroEvaluationResult(text: output)
+        return assemble(output)
+    }
+    
+    private func render(_ snippet: Snippet, context: Context, depth: Int) -> [Output] {
+        guard depth < Self.maxDepth else { return [.text("[Recursion Limit]")] }
+        switch snippet.type {
+        case .shellScript: return [.text(runScript(snippet.content, isShell: true, context: context))]
+        case .appleScript: return [.text(runScript(snippet.content, isShell: false, context: context))]
+        case .plainText, .formatted: return render(snippet.content, context: context, depth: depth)
         }
-        
-        // Values that come from outside the snippet's own text (nested snippets, clipboard, fill-ins,
-        // script output) are parked in a vault and replaced by opaque tokens until the very end, so
-        // later passes can never interpret them as macros (e.g. clipboard text containing {{shell:...}}).
-        var vault: [String] = []
-        func protect(_ value: String) -> String {
-            vault.append(value)
-            return "\(Self.tokenOpen)\(vault.count - 1)\(Self.tokenClose)"
-        }
-        
-        var text = snippet.content
-            .replacingOccurrences(of: String(Self.tokenOpen), with: "")
-            .replacingOccurrences(of: String(Self.tokenClose), with: "")
-            .replacingOccurrences(of: String(Self.cursorMarker), with: "")
-        var keyPresses: [String] = []
-        
-        // 1. Nested snippets: {{snippet:abbreviation}}
-        let nestedPattern = #"\{\{snippet:([^\}]+)\}\}"#
-        if let regex = Self.cachedRegex(nestedPattern, options: []) {
-            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
-            for match in matches.reversed() {
-                let abbr = (text as NSString).substring(with: match.range(at: 1)).trimmingCharacters(in: .whitespaces)
-                if let targetSnippet = allSnippets.first(where: { $0.abbreviation == abbr && !$0.isDeleted }) {
-                    let evaluatedTarget = evaluate(
-                        snippet: targetSnippet,
-                        fillInValues: fillInValues,
-                        allSnippets: allSnippets,
-                        allowScripts: allowScripts,
-                        depth: depth + 1
-                    )
-                    text = (text as NSString).replacingCharacters(in: match.range, with: protect(evaluatedTarget.text))
-                } else {
-                    text = (text as NSString).replacingCharacters(in: match.range, with: "[Snippet '\(abbr)' not found]")
-                }
-            }
-        }
-        
-        // 2. Shell execution: {{shell:command}}
-        let shellPattern = #"\{\{shell:([^\}]+)\}\}"#
-        if let regex = Self.cachedRegex(shellPattern, options: []) {
-            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
-            for match in matches.reversed() {
-                let cmd = (text as NSString).substring(with: match.range(at: 1))
-                let output = allowScripts ? executeShellCommand(cmd) : Self.scriptPlaceholder(kind: "shell", code: cmd)
-                text = (text as NSString).replacingCharacters(in: match.range, with: protect(output))
-            }
-        }
-        
-        // 3. AppleScript execution: {{applescript:code}}
-        let appleScriptPattern = #"\{\{applescript:([^\}]+)\}\}"#
-        if let regex = Self.cachedRegex(appleScriptPattern, options: []) {
-            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
-            for match in matches.reversed() {
-                let script = (text as NSString).substring(with: match.range(at: 1))
-                let output = allowScripts ? executeAppleScript(script) : Self.scriptPlaceholder(kind: "AppleScript", code: script)
-                text = (text as NSString).replacingCharacters(in: match.range, with: protect(output))
-            }
-        }
-        
-        // 4. Clipboard: {{clipboard}}
-        if text.contains("{{clipboard}}") {
-            let clip = NSPasteboard.general.string(forType: .string) ?? ""
-            text = text.replacingOccurrences(of: "{{clipboard}}", with: protect(clip))
-        }
-        
-        // 5. Fill-Ins & Multiline & DatePicker & Choice & Opt
-        let fillInPattern = #"\{\{(fill|multiline|datepicker|choice|opt):([^\}]+)\}\}"#
-        if let regex = Self.cachedRegex(fillInPattern, options: []) {
-            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
-            for match in matches.reversed() {
-                let kind = (text as NSString).substring(with: match.range(at: 1))
-                let rawParams = (text as NSString).substring(with: match.range(at: 2))
-                var replacement = ""
-                
-                switch kind {
-                case "fill":
-                    let (label, def) = parseLabelAndDefault(rawParams)
-                    replacement = protect(fillInValues["fill_\(label)"] ?? (def.isEmpty ? label : def))
-                    
-                case "multiline":
-                    let (label, def) = parseLabelAndDefault(rawParams)
-                    replacement = protect(fillInValues["multi_\(label)"] ?? (def.isEmpty ? "" : def))
-                    
-                case "datepicker":
-                    let parts = rawParams.components(separatedBy: ":")
-                    let label = parts[0].trimmingCharacters(in: .whitespaces)
-                    var format = "yyyy-MM-dd"
-                    for part in parts.dropFirst() {
-                        let trimmed = part.trimmingCharacters(in: .whitespaces)
-                        if trimmed.starts(with: "format=") {
-                            format = Self.normalizeDateFormat(String(trimmed.dropFirst("format=".count)))
-                        }
+    }
+    
+    private func render(_ content: String, context: Context, depth: Int) -> [Output] {
+        MacroParser.parse(content).flatMap { piece -> [Output] in
+            switch piece {
+            case .literal(let text):
+                return [.text(Self.replaceStrftimeTokens(in: text, date: context.now))]
+            case .macro(let call):
+                let args = call.arguments ?? ""
+                switch call.name {
+                case "cursor":
+                    return [.cursor(depth: depth)]
+                case "show_at_top":
+                    return [] // Fields are always at the top of the form; accepted so imported snippets work.
+                case "key":
+                    return [.key(args.lowercased().trimmingCharacters(in: .whitespaces))]
+                case "shell":
+                    return [.text(runScript(args, isShell: true, context: context))]
+                case "applescript":
+                    return [.text(runScript(args, isShell: false, context: context))]
+                case "snippet":
+                    guard let nested = Self.findSnippet(args, in: context.snippets, groups: context.groups) else {
+                        return [.text("[Snippet '\(args.trimmingCharacters(in: .whitespaces))' not found]")]
                     }
-                    if let userVal = fillInValues["date_\(label)"] {
-                        replacement = protect(userVal)
-                    } else {
-                        let formatter = Self.cachedFormatter(format: format)
-                        replacement = formatter.string(from: Date())
-                    }
-                    
-                case "choice":
-                    let parts = rawParams.components(separatedBy: ":")
-                    let label = parts[0].trimmingCharacters(in: .whitespaces)
-                    var options: [String] = []
-                    var def = ""
-                    if parts.count > 1 {
-                        options = parts[1].components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                    }
-                    for part in parts.dropFirst(2) {
-                        let trimmed = part.trimmingCharacters(in: .whitespaces)
-                        if trimmed.starts(with: "default=") {
-                            def = String(trimmed.dropFirst("default=".count)).trimmingCharacters(in: .whitespaces)
-                        }
-                    }
-                    if def.isEmpty, let first = options.first { def = first }
-                    replacement = protect(fillInValues["choice_\(label)"] ?? def)
-                    
+                    return render(nested, context: context, depth: depth + 1)
                 case "opt":
-                    let parts = rawParams.components(separatedBy: ":")
-                    let label = parts.count >= 2 ? parts[0].trimmingCharacters(in: .whitespaces) : "Include optional section"
-                    let optContent = parts.count >= 2 ? parts.dropFirst().joined(separator: ":") : rawParams
-                    let isChecked = fillInValues["opt_\(label)"] ?? "true"
-                    replacement = (isChecked.lowercased() == "true") ? optContent : ""
-                    
+                    let (_, text) = MacroParser.optionalSection(args)
+                    return isIncluded(args, context) ? render(text, context: context, depth: depth) : []
                 default:
-                    break
+                    return [.text(value(of: call, context: context) ?? call.raw)]
                 }
-                
-                text = (text as NSString).replacingCharacters(in: match.range, with: replacement)
             }
         }
+    }
+    
+    private func isIncluded(_ optArguments: String, _ context: Context) -> Bool {
+        let label = MacroParser.optionalSection(optArguments).label
+        return (context.fillInValues["opt_\(label)"] ?? "true").lowercased() == "true"
+    }
+    
+    /// The text of a macro that stands for a single value, or nil if it isn't one (or is malformed).
+    private func value(of call: MacroCall, context: Context) -> String? {
+        let args = call.arguments ?? ""
+        switch call.name {
+        case "clipboard":
+            return TextInjector.shared.userClipboardText() ?? ""
+        case "fill":
+            let (label, def) = MacroParser.labelAndDefault(args)
+            return context.fillInValues["fill_\(label)"] ?? (def.isEmpty ? label : def)
+        case "multiline":
+            let (label, def) = MacroParser.labelAndDefault(args)
+            return context.fillInValues["multi_\(label)"] ?? def
+        case "datepicker":
+            let (label, format) = MacroParser.datePicker(args)
+            return context.fillInValues["date_\(label)"] ?? Self.cachedFormatter(format: format).string(from: context.now)
+        case "choice":
+            let (label, _, def) = MacroParser.choice(args)
+            return context.fillInValues["choice_\(label)"] ?? def
+        case "date", "time", "datetime", "timestamp":
+            return dateValue(name: call.name, arguments: call.arguments, now: context.now)
+        default:
+            return nil
+        }
+    }
+    
+    private func assemble(_ output: [Output]) -> MacroEvaluationResult {
+        // The snippet's own {{cursor}} wins over one inside an embedded snippet.
+        let depths = output.compactMap { if case .cursor(let d) = $0 { return d } else { return nil } }
+        let cursorIndex = depths.min().flatMap { best in
+            output.firstIndex { if case .cursor(let d) = $0 { return d == best } else { return false } }
+        }
         
-        // 6. Dates and Times
-        text = evaluateDateMacros(in: text)
-        
-        // 7. Simulated Key Presses: {{key:tab}}, {{key:enter}}
-        let keyPattern = #"\{\{key:([^\}]+)\}\}"#
-        if let regex = Self.cachedRegex(keyPattern, options: []) {
-            let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length))
-            for match in matches.reversed() {
-                let keyName = (text as NSString).substring(with: match.range(at: 1)).lowercased().trimmingCharacters(in: .whitespaces)
-                keyPresses.append(keyName)
-                text = (text as NSString).replacingCharacters(in: match.range, with: "")
+        var steps: [MacroEvaluationResult.Step] = []
+        for item in output {
+            switch item {
+            case .text(let t) where !t.isEmpty:
+                if case .text(let previous)? = steps.last {
+                    steps[steps.count - 1] = .text(previous + t)
+                } else {
+                    steps.append(.text(t))
+                }
+            case .key(let name):
+                steps.append(.key(name))
+            default:
+                break
             }
         }
+        guard let cursorIndex else { return MacroEvaluationResult(steps: steps) }
         
-        // 8. Mark the cursor position before restoring outside values, so only the snippet's own
-        //    {{cursor}} counts (and survives case adaptation untouched).
-        if let cursorRange = text.range(of: "{{cursor}}") {
-            text.replaceSubrange(cursorRange, with: String(Self.cursorMarker))
+        var after = ""
+        var keysFollow = false
+        for item in output[(cursorIndex + 1)...] {
+            if case .text(let t) = item { after += t }
+            if case .key = item { keysFollow = true }
         }
-        text = restoreTokens(in: text, vault: vault)
-        
-        // 9. Case Adaptation
-        if let typed = typedTrigger, snippet.caseSensitivity == .adaptCase {
-            text = adaptCase(originalText: text, typedTrigger: typed)
+        return MacroEvaluationResult(steps: steps, cursorOffsetFromEnd: after.count, canPlaceCursor: !keysFollow)
+    }
+    
+    // MARK: - Scripts
+    
+    private func runScript(_ source: String, isShell: Bool, context: Context) -> String {
+        guard context.allowScripts else {
+            return Self.scriptPlaceholder(kind: isShell ? "shell" : "AppleScript", code: source)
         }
-        
-        // 10. Cursor repositioning
-        var cursorOffsetFromEnd: Int? = nil
-        if let markerIndex = text.firstIndex(of: Self.cursorMarker) {
-            let offset = text.distance(from: text.startIndex, to: markerIndex)
-            text.remove(at: markerIndex)
-            cursorOffsetFromEnd = text.count - offset
+        var environment: [String: String] = [:]
+        let code = scriptSource(source, isShell: isShell, context: context, environment: &environment)
+        return isShell ? executeShellCommand(code, environment: environment) : executeAppleScript(code)
+    }
+    
+    /// Puts fill-in, date and clipboard values into a script without letting them become code: shell
+    /// scripts read them from environment variables, AppleScripts get them as escaped strings.
+    func scriptSource(_ source: String, isShell: Bool, fillInValues: [String: String], environment: inout [String: String]) -> String {
+        scriptSource(source, isShell: isShell,
+                     context: Context(fillInValues: fillInValues, snippets: [], groups: [], allowScripts: true),
+                     environment: &environment)
+    }
+    
+    private func scriptSource(_ source: String, isShell: Bool, context: Context, environment: inout [String: String]) -> String {
+        var code = ""
+        for piece in MacroParser.parse(source) {
+            switch piece {
+            case .literal(let text):
+                code += text
+            case .macro(let call) where call.name == "opt":
+                guard let args = call.arguments, isIncluded(args, context) else { continue }
+                code += scriptSource(MacroParser.optionalSection(args).content, isShell: isShell, context: context, environment: &environment)
+            case .macro(let call):
+                guard let value = value(of: call, context: context) else { code += call.raw; continue }
+                let quote = Self.openQuote(in: code, isShell: isShell)
+                if isShell {
+                    let name = "EXPANDI_VALUE_\(environment.count + 1)"
+                    environment[name] = value
+                    switch quote {
+                    case "\"": code += "${\(name)}"
+                    case "'": code += "'\"${\(name)}\"'"
+                    default: code += "\"${\(name)}\""
+                    }
+                } else {
+                    let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                    code += quote == "\"" ? escaped : "\"\(escaped)\""
+                }
+            }
         }
-        
-        return MacroEvaluationResult(
-            text: text,
-            cursorOffsetFromEnd: cursorOffsetFromEnd,
-            keyPresses: keyPresses
-        )
+        return code
+    }
+    
+    /// The quote character still open at the end of `code`, if any.
+    private static func openQuote(in code: String, isShell: Bool) -> Character? {
+        var open: Character?
+        var escaped = false
+        for c in code {
+            if escaped { escaped = false; continue }
+            if c == "\\", open != "'" { escaped = true; continue }
+            if let current = open {
+                if c == current { open = nil }
+            } else if c == "\"" || (c == "'" && isShell) {
+                open = c
+            }
+        }
+        return open
     }
     
     // MARK: - Caches
@@ -374,30 +370,6 @@ public final class MacroEvaluator: Sendable {
         return formatter
     }
     
-    // MARK: - Protected values
-    
-    // Private-use code points: never typed by users, never produced by macros.
-    static let tokenOpen: Character = "\u{F8F0}"
-    static let tokenClose: Character = "\u{F8F1}"
-    static let cursorMarker: Character = "\u{F8F2}"
-    
-    private static let tokenRegex = try! NSRegularExpression(pattern: "\u{F8F0}(\\d+)\u{F8F1}")
-    
-    private func restoreTokens(in text: String, vault: [String]) -> String {
-        guard !vault.isEmpty else { return text }
-        let ns = text as NSString
-        var result = ""
-        var last = 0
-        for match in Self.tokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            result += ns.substring(with: NSRange(location: last, length: match.range.location - last))
-            let index = Int(ns.substring(with: match.range(at: 1))) ?? -1
-            result += vault.indices.contains(index) ? vault[index] : ""
-            last = match.range.location + match.range.length
-        }
-        result += ns.substring(from: last)
-        return result
-    }
-    
     /// Shown in previews instead of running code. Scripts only run on a real expansion.
     public static func scriptPlaceholder(kind: String, code: String) -> String {
         let firstLine = code.split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
@@ -407,139 +379,92 @@ public final class MacroEvaluator: Sendable {
     
     // MARK: - Date Macro Evaluation
     
-    private func evaluateDateMacros(in original: String) -> String {
-        var result = original
-        let now = Date()
-        let calendar = Calendar.current
-        
-        // Unix Timestamp: {{timestamp}} or {{time:unix}}
-        if result.contains("{{timestamp}}") {
-            result = result.replacingOccurrences(of: "{{timestamp}}", with: String(Int(now.timeIntervalSince1970)))
-        }
-        if result.contains("{{time:unix}}") {
-            result = result.replacingOccurrences(of: "{{time:unix}}", with: String(Int(now.timeIntervalSince1970)))
+    private func dateValue(name: String, arguments: String?, now: Date) -> String? {
+        switch name {
+        case "timestamp":
+            return String(Int(now.timeIntervalSince1970))
+        case "datetime":
+            return Self.cachedFormatter(dateStyle: .medium, timeStyle: .short).string(from: now)
+        default:
+            break
         }
         
-        // Simple {{datetime}}
-        if result.contains("{{datetime}}") {
-            let formatter = Self.cachedFormatter(dateStyle: .medium, timeStyle: .short)
-            result = result.replacingOccurrences(of: "{{datetime}}", with: formatter.string(from: now))
+        let isTime = name == "time"
+        guard let arguments else {
+            return Self.cachedFormatter(format: isTime ? "h:mm a" : "yyyy-MM-dd").string(from: now)
+        }
+        if isTime, arguments == "unix" { return String(Int(now.timeIntervalSince1970)) }
+        
+        // {{date+7d}}, {{date-3d}}, {{date+1m}}, {{date+1y}}, {{date+2w}}, {{date+1bd}}
+        if !isTime, arguments.hasPrefix("+") || arguments.hasPrefix("-") {
+            guard arguments.range(of: #"^[+-]\d+[A-Za-z]+$"#, options: .regularExpression) != nil else { return nil }
+            let target = applyDateOffset(arguments, to: now, calendar: .current)
+            return Self.cachedFormatter(dateStyle: .medium, timeStyle: .none).string(from: target)
         }
         
-        // Date math offsets: {{date+7d}}, {{date-3d}}, {{date+1m}}, {{date+1y}}, {{date+2w}}, {{date+1bd}}
-        let offsetSimplePattern = #"\{\{date([\+\-]\d+[a-z]+)\}\}"#
-        if let regex = Self.cachedRegex(offsetSimplePattern, options: [.caseInsensitive]) {
-            let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: (result as NSString).length))
-            for match in matches.reversed() {
-                let offsetStr = (result as NSString).substring(with: match.range(at: 1))
-                let targetDate = applyDateOffset(offsetStr, to: now, calendar: calendar)
-                let formatter = Self.cachedFormatter(dateStyle: .medium, timeStyle: .none)
-                result = (result as NSString).replacingCharacters(in: match.range, with: formatter.string(from: targetDate))
-            }
-        }
-        
-        // Detailed date macro: {{date:...}}
-        let datePattern = #"\{\{date(?::([^\}]+))?\}\}"#
-        if let regex = Self.cachedRegex(datePattern, options: []) {
-            let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: (result as NSString).length))
-            for match in matches.reversed() {
-                var format = "yyyy-MM-dd"
-                var targetDate = now
-                
-                if match.numberOfRanges > 1 && match.range(at: 1).location != NSNotFound {
-                    let params = (result as NSString).substring(with: match.range(at: 1))
-                    
-                    if params.contains("=") {
-                        let pairs = params.components(separatedBy: ",")
-                        for pair in pairs {
-                            let kv = pair.components(separatedBy: "=")
-                            if kv.count == 2 {
-                                let key = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
-                                let val = kv[1].trimmingCharacters(in: .whitespaces)
-                                if key == "offset" {
-                                    targetDate = applyDateOffset(val, to: now, calendar: calendar)
-                                } else if key == "format" {
-                                    format = Self.normalizeDateFormat(val)
-                                }
-                            }
-                        }
-                    } else {
-                        format = Self.normalizeDateFormat(params)
-                    }
-                }
-                
-                let formatter = Self.cachedFormatter(format: format)
-                let formatted = formatter.string(from: targetDate)
-                result = (result as NSString).replacingCharacters(in: match.range, with: formatted)
-            }
-        }
-        
-        // Time macro: {{time}} or {{time:format}}
-        let timePattern = #"\{\{time(?::([^\}]+))?\}\}"#
-        if let regex = Self.cachedRegex(timePattern, options: []) {
-            let matches = regex.matches(in: result, options: [], range: NSRange(location: 0, length: (result as NSString).length))
-            for match in matches.reversed() {
-                var format = "h:mm a"
-                var targetDate = now
-                
-                if match.numberOfRanges > 1 && match.range(at: 1).location != NSNotFound {
-                    let params = (result as NSString).substring(with: match.range(at: 1))
-                    if params.contains("=") {
-                        let pairs = params.components(separatedBy: ",")
-                        for pair in pairs {
-                            let kv = pair.components(separatedBy: "=")
-                            if kv.count == 2 {
-                                let key = kv[0].trimmingCharacters(in: .whitespaces).lowercased()
-                                let val = kv[1].trimmingCharacters(in: .whitespaces)
-                                if key == "offset" {
-                                    targetDate = applyDateOffset(val, to: now, calendar: calendar)
-                                } else if key == "format" {
-                                    format = val
-                                }
-                            }
-                        }
-                    } else if !params.isEmpty {
-                        format = params
-                    }
-                }
-                let formatter = Self.cachedFormatter(format: format)
-                let formatted = formatter.string(from: targetDate)
-                result = (result as NSString).replacingCharacters(in: match.range, with: formatted)
-            }
-        }
-        
-        // strftime-style tokens (%B, %d, %Y, ...) in the snippet's own text. Hex-letter tokens followed by
-        // another hex digit are URL escapes ("%e2%80%99", "%A0"), not dates, and are left alone.
-        if result.contains("%") {
-            result = Self.replaceStrftimeTokens(in: result, date: now)
-        }
-        
-        return result
+        let (offset, rawFormat) = MacroParser.dateParameters(arguments)
+        let target = offset.map { applyDateOffset($0, to: now, calendar: .current) } ?? now
+        let format = rawFormat.map { isTime ? $0 : Self.normalizeDateFormat($0) } ?? (isTime ? "h:mm a" : "yyyy-MM-dd")
+        return Self.cachedFormatter(format: format).string(from: target)
     }
+    
+    // MARK: - strftime Dates
+    
+    // Snippets from other expanders write dates as "%B %d, %Y". The same tokens mean something else in
+    // code (printf("%d items")) and URLs ("%e2"), so only text that reads like a date is converted.
     
     private static let strftimeMap: [Character: String] = [
         "B": "MMMM", "b": "MMM", "A": "EEEE", "a": "EEE", "Y": "yyyy", "y": "yy", "m": "MM",
         "d": "dd", "e": "d", "H": "HH", "I": "hh", "M": "mm", "S": "ss", "p": "a"
     ]
     
+    /// Tokens printf doesn't use: one of these is enough to call it a date.
+    private static let dateOnlyTokens = Set<Character>("BAYymHIM")
+    
+    /// A token not glued to other letters or digits, except "T"/"Z" (ISO 8601), "h", and "st/nd/rd/th".
+    private static let strftimePattern = #"(?<!%)%([YymHIMSpBbAade])(?=$|[^A-Za-z0-9]|[TZ](?![a-z])|h(?![A-Za-z])|(?:st|nd|rd|th)(?![A-Za-z]))"#
+    
     static func replaceStrftimeTokens(in text: String, date: Date) -> String {
-        guard let regex = cachedRegex(#"(?<!%)%(?:([YymHIMSp])|([BbAade])(?![0-9A-Fa-f]))"#) else { return text }
+        replaceStrftimeTokens(in: text) { cachedFormatter(format: $0).string(from: date) }
+    }
+    
+    /// Replaces every token, given its date format. With `always`, lone tokens such as "%d" count too.
+    static func replaceStrftimeTokens(in text: String, always: Bool = false, with replacement: (String) -> String) -> String {
+        guard text.contains("%"), let regex = cachedRegex(strftimePattern) else { return text }
         let ns = text as NSString
+        let tokens = regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map {
+            (range: $0.range, letter: Character(ns.substring(with: $0.range(at: 1))))
+        }
+        
+        // Group tokens separated only by date punctuation into runs, then judge each run as a whole.
+        var runs: [[(range: NSRange, letter: Character)]] = []
+        for token in tokens {
+            if let previous = runs.last?.last {
+                let gapStart = NSMaxRange(previous.range)
+                let gap = ns.substring(with: NSRange(location: gapStart, length: token.range.location - gapStart))
+                if gap.range(of: #"^(?:[\s,./:()\[\]|-]|T|h|st|nd|rd|th|of|at){0,6}$"#, options: .regularExpression) != nil {
+                    runs[runs.count - 1].append(token)
+                    continue
+                }
+            }
+            runs.append([token])
+        }
+        
         var out = ""
         var last = 0
-        for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            out += ns.substring(with: NSRange(location: last, length: match.range.location - last))
-            let groupRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
-            let letter = Character(ns.substring(with: groupRange))
-            if let format = strftimeMap[letter] {
-                out += cachedFormatter(format: format).string(from: date)
-            } else {
-                out += ns.substring(with: match.range)
+        for run in runs {
+            let letters = Set(run.map(\.letter))
+            let isDate = always || !letters.isDisjoint(with: dateOnlyTokens)
+                || (!letters.isDisjoint(with: ["d", "e"]) && !letters.isDisjoint(with: ["a", "b"]))
+            guard isDate else { continue }
+            for token in run {
+                guard let format = strftimeMap[token.letter] else { continue }
+                out += ns.substring(with: NSRange(location: last, length: token.range.location - last))
+                out += replacement(format)
+                last = NSMaxRange(token.range)
             }
-            last = match.range.location + match.range.length
         }
-        out += ns.substring(from: last)
-        return out
+        return out + ns.substring(from: last)
     }
     
     public static func normalizeDateFormat(_ format: String) -> String {
@@ -601,20 +526,23 @@ public final class MacroEvaluator: Sendable {
     
     // MARK: - Case Adaptation
     
-    private func adaptCase(originalText: String, typedTrigger: String) -> String {
-        let lettersOnly = typedTrigger.filter { $0.isLetter }
-        guard !lettersOnly.isEmpty else { return originalText }
+    private func adaptCase(_ output: [Output], typed: String, stored: String, abbreviation: String) -> [Output] {
+        // Typed exactly as stored ("NYC" for a snippet called "NYC"): nothing to adapt.
+        guard typed != stored, typed != abbreviation else { return output }
+        let letters = typed.filter(\.isLetter)
+        guard let first = letters.first, first.isUppercase else { return output }
         
-        if lettersOnly.allSatisfy({ $0.isUppercase }) {
-            return originalText.uppercased()
-        } else if let first = lettersOnly.first, first.isUppercase {
-            guard let idx = originalText.firstIndex(where: { $0 != Self.cursorMarker }) else { return originalText }
-            var result = originalText
-            result.replaceSubrange(idx...idx, with: String(originalText[idx]).uppercased())
-            return result
+        if letters.count > 1, letters.allSatisfy(\.isUppercase) {
+            return output.map { if case .text(let t) = $0 { return .text(t.uppercased()) } else { return $0 } }
         }
-        
-        return originalText
+        var result = output
+        for i in result.indices {
+            if case .text(let t) = result[i], let initial = t.first {
+                result[i] = .text(initial.uppercased() + t.dropFirst())
+                break
+            }
+        }
+        return result
     }
     
     // MARK: - Script Execution
@@ -622,7 +550,11 @@ public final class MacroEvaluator: Sendable {
     /// Seconds a shell macro may run before it is stopped.
     public static let shellTimeout: TimeInterval = 5
     
-    func executeShellCommand(_ command: String, timeout: TimeInterval = MacroEvaluator.shellTimeout) -> String {
+    func executeShellCommand(
+        _ command: String,
+        environment: [String: String] = [:],
+        timeout: TimeInterval = MacroEvaluator.shellTimeout
+    ) -> String {
         let process = Process()
         let pipe = Pipe()
         
@@ -631,6 +563,9 @@ public final class MacroEvaluator: Sendable {
         process.standardInput = FileHandle.nullDevice
         process.arguments = ["-c", command]
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        if !environment.isEmpty {
+            process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        }
         
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }

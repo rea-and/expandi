@@ -18,6 +18,8 @@ public struct QuickSearchView: View {
         self.onCancel = onCancel
     }
     
+    @FocusState private var isSearchFocused: Bool
+    
     private var matchingSnippets: [Snippet] { model.results }
     
     private var currentSelectedSnippet: Snippet? { model.selected }
@@ -33,6 +35,7 @@ public struct QuickSearchView: View {
                 TextField("Search Expandi snippets by name, abbreviation, or content...", text: $model.query)
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
+                    .focused($isSearchFocused)
                     .onSubmit {
                         if let selected = currentSelectedSnippet {
                             onSelectSnippet?(selected)
@@ -81,7 +84,7 @@ public struct QuickSearchView: View {
                         )) {
                             ForEach(Array(matchingSnippets.enumerated()), id: \.element.id) { index, snippet in
                                 HStack(spacing: 8) {
-                                    Text(snippet.abbreviation)
+                                    Text(store.trigger(for: snippet))
                                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 2)
@@ -102,9 +105,11 @@ public struct QuickSearchView: View {
                                     }
                                 }
                                 .tag(snippet.id)
+                                .contentShape(Rectangle())
                                 .onTapGesture {
                                     model.selectedIndex = index
                                 }
+                                .simultaneousGesture(TapGesture(count: 2).onEnded { onSelectSnippet?(snippet) })
                             }
                         }
                         .listStyle(.inset)
@@ -123,7 +128,7 @@ public struct QuickSearchView: View {
                                 Text(selected.title)
                                     .font(.headline)
                                 Spacer()
-                                Text(selected.abbreviation)
+                                Text(store.trigger(for: selected))
                                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -136,13 +141,12 @@ public struct QuickSearchView: View {
                             let evaluated = MacroEvaluator.shared.evaluate(
                                 snippet: selected,
                                 allSnippets: store.snippets,
+                                groups: store.groups,
                                 allowScripts: false
                             )
                             
                             ScrollView {
-                                Text(evaluated.text)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                SnippetPreviewText(text: evaluated.text, isRichText: selected.type == .formatted)
                                     .textSelection(.enabled)
                             }
                             
@@ -198,6 +202,8 @@ public struct QuickSearchView: View {
             .background(.bar)
         }
         .frame(width: 620, height: 380)
+        .onAppear { isSearchFocused = true }
+        .onChange(of: model.openCount) { isSearchFocused = true }
         .background(
             ZStack {
                 VisualEffectView(material: .popover, blendingMode: .behindWindow)

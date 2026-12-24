@@ -7,7 +7,6 @@ public struct SettingsView: View {
     
     @State private var selectedTab: SettingsTab = .general
     @State private var isAccessibilityGranted: Bool = KeyboardMonitor.shared.isAccessibilityGranted
-    @State private var newExcludedApp: String = ""
     @State private var hotkeyError: String? = HotkeyManager.shared.registrationError
     @State private var showingDeleteAllAlert = false
     @State private var showingResetDefaultsAlert = false
@@ -32,7 +31,7 @@ public struct SettingsView: View {
             case .general: return "gearshape.fill"
             case .expansion: return "bolt.fill"
             case .hotkeys: return "command"
-            case .excludedApps: return "app.badge.xmark"
+            case .excludedApps: return "nosign"
             case .permissions: return "hand.raised.fill"
             case .advanced: return "slider.horizontal.3"
             }
@@ -303,8 +302,13 @@ public struct SettingsView: View {
                     set: {
                         store.settings.showMenuBarIcon = $0
                         store.saveSettings()
+                        AppDelegate.shared?.applyMenuBarIconSetting()
                     }
                 ))
+                Text("Without the icon, open Expandi from the Applications folder to get back to this window.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 20)
             }
         }
     }
@@ -437,11 +441,7 @@ public struct SettingsView: View {
     private func applyQuickSearchHotkey(_ shortcut: String) {
         store.settings.quickSearchHotkey = shortcut
         store.saveSettings()
-        HotkeyManager.shared.register(shortcut: shortcut) {
-            Task { @MainActor in
-                AppDelegate.shared?.toggleQuickSearchHUD()
-            }
-        }
+        AppDelegate.shared?.registerQuickSearchHotkey()
         hotkeyError = HotkeyManager.shared.registrationError
     }
     
@@ -452,50 +452,17 @@ public struct SettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Exclude Applications")
                 .font(.system(size: 13, weight: .semibold))
-            Text("Expandi will never monitor or expand snippets when typing inside these apps (e.g. password managers or terminal):")
+            Text("Snippets never expand while you type in these apps. To turn off a single group in some apps, edit the group.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             
-            HStack {
-                TextField("e.g. com.1password.1password or Terminal", text: $newExcludedApp)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
-                
-                Button("Add App") {
-                    let trimmed = newExcludedApp.trimmingCharacters(in: .whitespaces)
-                    if !trimmed.isEmpty && !store.settings.excludedAppBundleIds.contains(trimmed) {
-                        store.settings.excludedAppBundleIds.append(trimmed)
-                        store.saveSettings()
-                        newExcludedApp = ""
-                    }
+            AppExclusionList(bundleIds: Binding(
+                get: { store.settings.excludedAppBundleIds },
+                set: {
+                    store.settings.excludedAppBundleIds = $0
+                    store.saveSettings()
                 }
-                .controlSize(.small)
-            }
-            
-            VStack(spacing: 4) {
-                ForEach(store.settings.excludedAppBundleIds, id: \.self) { bundleId in
-                    HStack {
-                        Image(systemName: "app.badge.xmark")
-                            .foregroundStyle(.secondary)
-                            .font(.system(size: 11))
-                        Text(bundleId)
-                            .font(.system(size: 12, design: .monospaced))
-                        Spacer()
-                        Button {
-                            store.settings.excludedAppBundleIds.removeAll { $0 == bundleId }
-                            store.saveSettings()
-                        } label: {
-                            Image(systemName: "minus.circle.fill")
-                                .foregroundStyle(.red)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.secondary.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-            }
+            ))
         }
     }
     
@@ -536,7 +503,7 @@ public struct SettingsView: View {
     // MARK: - Advanced
     
     private func reloadBackups() {
-        backups = store.listBackups()
+        backups = store.listBackups() + store.listSafetyCopies()
         if selectedBackup == nil || !backups.contains(where: { $0 == selectedBackup }) {
             selectedBackup = backups.first
         }
@@ -544,7 +511,16 @@ public struct SettingsView: View {
     
     private static func backupLabel(_ url: URL) -> String {
         let name = url.deletingPathExtension().lastPathComponent
-        return name.replacingOccurrences(of: "library-", with: "")
+        guard name.hasPrefix("before-") else { return name.replacingOccurrences(of: "library-", with: "") }
+        // "before-reset-20261224-130000" → "24 Dec 2026, 13:00 (before reset)"
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyyMMdd-HHmmss"
+        let action = name.dropFirst("before-".count).prefix { $0.isLetter || $0 == "-" }.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let names = ["restore": "restoring a backup", "reset": "factory reset", "starter": "loading samples",
+                     "empty": "starting empty", "delete-all": "deleting all", "import": "importing"]
+        let when = parser.date(from: String(name.suffix(15)))?.formatted(date: .abbreviated, time: .shortened) ?? name
+        return "\(when) (before \(names[action] ?? action))"
     }
     
     @ViewBuilder
@@ -587,7 +563,7 @@ public struct SettingsView: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(width: 220)
+                    .frame(width: 300)
                     
                     Button("Restore...") {
                         backupToRestore = selectedBackup
@@ -601,7 +577,7 @@ public struct SettingsView: View {
                 }
                 .buttonStyle(.bordered)
                 
-                Text(backupMessage ?? "Expandi saves a copy of your snippets and groups once a day and keeps the last \(store.maxBackups).")
+                Text(backupMessage ?? "Expandi saves a copy of your snippets and groups once a day and keeps the last \(store.maxBackups). It also saves one before anything that replaces or deletes your library.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -640,7 +616,7 @@ public struct SettingsView: View {
                 }
                 .buttonStyle(.bordered)
                 
-                Text("Permanently deletes all active and trashed snippets while preserving your group structure and settings.")
+                Text("Permanently deletes all active and trashed snippets and resets your statistics. Groups and settings are kept.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -681,14 +657,14 @@ public struct SettingsView: View {
                     .buttonStyle(.borderedProminent)
                     
                     Button("Re-run Welcome Setup...") {
+                        // The main window reacts by replacing this sheet with the welcome screen
                         store.settings.hasCompletedOnboarding = false
                         store.saveSettings()
-                        dismiss()
                     }
                     .buttonStyle(.bordered)
                 }
                 
-                Text("Factory reset completely clears all snippets, groups, statistics, and resets preferences back to clean initial state.")
+                Text("Factory reset completely clears all snippets, groups, statistics, and resets preferences back to clean initial state. A copy of your snippets stays in Backups.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -697,26 +673,31 @@ public struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
             Button("Delete All Snippets", role: .destructive) {
                 store.deleteAllSnippets()
+                reloadBackups()
             }
         } message: {
-            Text("Are you sure you want to permanently delete all \(store.snippets.count) snippets? This action cannot be undone.")
+            Text("Are you sure you want to permanently delete all \(store.snippets.count) snippets? You can get them back from Backups.")
         }
         .alert("Restore Starter Snippets?", isPresented: $showingResetDefaultsAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Restore Starter Pack") {
-                store.resetToDefaults()
+                store.loadStarterSnippets()
+                reloadBackups()
             }
         } message: {
-            Text("This will replace your current library with the default sample snippets and starter groups.")
+            Text("This will replace your current snippets and groups with the samples. Your settings and statistics are kept, and a copy of your library is saved in Backups.")
         }
         .alert("Factory Reset Expandi?", isPresented: $showingFactoryResetAlert) {
             Button("Cancel", role: .cancel) {}
             Button("Factory Reset (Wipe All)", role: .destructive) {
-                store.wipeEverything(reOnboard: true)
-                dismiss()
+                store.wipeEverything(reOnboard: true) // the main window replaces this sheet with the welcome screen
+                AppDelegate.shared?.applyAllSettings()
             }
             Button("Reset to Default Library") {
                 store.resetToDefaults()
+                AppDelegate.shared?.applyAllSettings()
+                hotkeyError = HotkeyManager.shared.registrationError
+                reloadBackups()
             }
         } message: {
             Text("This will completely reset Expandi. You can choose to wipe everything and see the Welcome setup, or restore the starter library.")

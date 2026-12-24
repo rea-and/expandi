@@ -68,6 +68,24 @@ public struct PermissionsView: View {
         }
         .padding(24)
         .frame(width: 440)
+        // Notice the switch being turned on without another click
+        .task {
+            // Opened to check on it: just show that all is well
+            isGranted = KeyboardMonitor.shared.checkAccessibilityPermissions()
+            while !Task.isCancelled {
+                let granted = KeyboardMonitor.shared.checkAccessibilityPermissions()
+                if granted != isGranted {
+                    isGranted = granted
+                    if granted {
+                        KeyboardMonitor.shared.start()
+                        try? await Task.sleep(for: .seconds(1.2))
+                        dismiss()
+                        return
+                    }
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 }
 

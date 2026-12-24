@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 
 public struct StatsView: View {
     @ObservedObject var store = SnippetStore.shared
@@ -80,6 +81,8 @@ public struct StatsView: View {
                         )
                     }
                     
+                    DailyExpansionsChart(days: store.stats.recentDays(30))
+                    
                     // Top Used Snippets
                     if !topSnippets.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
@@ -89,7 +92,7 @@ public struct StatsView: View {
                             VStack(spacing: 6) {
                                 ForEach(topSnippets) { snippet in
                                     HStack {
-                                        Text(snippet.abbreviation)
+                                        Text(store.trigger(for: snippet))
                                             .font(.system(size: 11, weight: .bold, design: .monospaced))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2)
@@ -122,7 +125,7 @@ public struct StatsView: View {
                             .font(.system(size: 13, weight: .bold))
                         
                         VStack(spacing: 8) {
-                            ForEach(store.groups) { group in
+                            ForEach(store.sortedGroups) { group in
                                 let count = store.stats.groupUsage[group.id.uuidString] ?? 0
                                 HStack {
                                     Image(systemName: group.iconName)
@@ -149,7 +152,65 @@ public struct StatsView: View {
                 .padding(20)
             }
         }
-        .frame(width: 460, height: 480)
+        .frame(width: 480, height: 600)
+    }
+}
+
+// MARK: - Daily Chart
+
+struct DailyExpansionsChart: View {
+    let days: [(day: Date, count: Int)]
+    @State private var hoveredDay: Date?
+    
+    private var hovered: (day: Date, count: Int)? {
+        hoveredDay.flatMap { date in days.first { Calendar.current.isDate($0.day, inSameDayAs: date) } }
+    }
+    
+    /// Replaced by the hovered day's value, so nothing covers the bars.
+    private var caption: String {
+        if let hovered {
+            return "\(hovered.day.formatted(.dateTime.weekday().day().month())): \(hovered.count)"
+        }
+        return "\(days.reduce(0) { $0 + $1.count }) in the last \(days.count) days"
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Expansions per Day")
+                    .font(.system(size: 13, weight: .bold))
+                Spacer()
+                Text(caption)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            
+            Chart(days, id: \.day) { item in
+                BarMark(x: .value("Day", item.day, unit: .day), y: .value("Expansions", item.count), width: .ratio(0.75))
+                    .foregroundStyle(Color.accentColor.opacity(hovered == nil || hovered?.day == item.day ? 1 : 0.4))
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, topTrailingRadius: 3))
+                    .accessibilityLabel(item.day.formatted(date: .long, time: .omitted))
+                    .accessibilityValue("\(item.count) expansions")
+            }
+            .chartXSelection(value: $hoveredDay)
+            .chartYScale(domain: 0...max(4, days.map(\.count).max() ?? 0))
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .day, count: 7)) { _ in
+                    AxisValueLabel(format: .dateTime.day().month())
+                }
+            }
+            .chartYAxis {
+                AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                    AxisGridLine().foregroundStyle(Color.secondary.opacity(0.15))
+                    AxisValueLabel()
+                }
+            }
+            .frame(height: 110)
+            .padding(12)
+            .background(Color.secondary.opacity(0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
     }
 }
 
@@ -167,6 +228,7 @@ private struct KPICard: View {
                 Image(systemName: icon)
                     .foregroundStyle(color)
                     .font(.system(size: 16))
+                    .frame(height: 20)
                 Spacer()
             }
             

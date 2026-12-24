@@ -3,7 +3,8 @@ import SwiftUI
 public struct SnippetListView: View {
     @ObservedObject var store = SnippetStore.shared
     @ObservedObject var appState = AppState.shared
-    @State private var filterSnippetType: SnippetType? = nil
+    @State private var confirmingEmptyTrash = false
+    @State private var snippetToPurge: Snippet? = nil
     
     public init() {}
     
@@ -36,7 +37,7 @@ public struct SnippetListView: View {
         var list = baseSnippets
         
         // Type filter
-        if let typeFilter = filterSnippetType {
+        if let typeFilter = appState.typeFilter {
             list = list.filter { $0.type == typeFilter }
         }
         
@@ -44,7 +45,7 @@ public struct SnippetListView: View {
         let query = appState.searchText.trimmingCharacters(in: .whitespaces).lowercased()
         if !query.isEmpty {
             list = list.filter {
-                $0.abbreviation.lowercased().contains(query) ||
+                store.trigger(for: $0).lowercased().contains(query) ||
                 $0.title.lowercased().contains(query) ||
                 $0.content.lowercased().contains(query) ||
                 $0.notes.lowercased().contains(query) ||
@@ -103,7 +104,7 @@ public struct SnippetListView: View {
                         }
                     }
                     Divider()
-                    Picker("Type Filter", selection: $filterSnippetType) {
+                    Picker("Type Filter", selection: $appState.typeFilter) {
                         Text("All Types").tag(SnippetType?.none)
                         ForEach(SnippetType.allCases, id: \.self) { type in
                             Text(type.displayName).tag(SnippetType?.some(type))
@@ -115,26 +116,29 @@ public struct SnippetListView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 28)
+                .accessibilityLabel("Sort and Filter")
+                .help("Sort and Filter")
                 
                 if isTrashView {
                     Button(role: .destructive) {
-                        store.emptyTrash()
+                        confirmingEmptyTrash = true
                     } label: {
-                        Text("Empty")
+                        Text("Empty...")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(baseSnippets.isEmpty)
                 } else {
                     Button {
-                        createNewSnippet()
+                        appState.createSnippet()
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .keyboardShortcut("n", modifiers: .command)
+                    .accessibilityLabel("Create New Snippet")
                     .help("Create New Snippet (⌘N)")
                 }
             }
@@ -152,14 +156,14 @@ public struct SnippetListView: View {
                         .font(.system(size: 36))
                         .foregroundStyle(.secondary.opacity(0.5))
                     
-                    Text(isTrashView ? "Trash is Empty" : (appState.searchText.isEmpty ? (store.snippets.isEmpty ? "Library is Empty" : "No Snippets in Group") : "No Matching Snippets"))
+                    Text(isTrashView ? "Trash is Empty" : (appState.searchText.isEmpty ? (store.snippets.isEmpty ? "Library is Empty" : "No Snippets Here") : "No Matching Snippets"))
                         .font(.headline)
                         .foregroundStyle(.secondary)
                     
                     if !isTrashView && appState.searchText.isEmpty {
                         HStack(spacing: 10) {
                             Button("Create Snippet") {
-                                createNewSnippet()
+                                appState.createSnippet()
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
@@ -187,9 +191,9 @@ public struct SnippetListView: View {
                                         store.restoreSnippet(id: snippet.id)
                                     }
                                     Button(role: .destructive) {
-                                        store.permanentlyDeleteSnippet(id: snippet.id)
+                                        snippetToPurge = snippet
                                     } label: {
-                                        Text("Delete Permanently")
+                                        Text("Delete Permanently...")
                                     }
                                 } else {
                                     Button(snippet.isFavorite ? "Unfavorite" : "Favorite") {
@@ -214,26 +218,22 @@ public struct SnippetListView: View {
                 .listStyle(.inset)
             }
         }
-    }
-    
-    private func createNewSnippet() {
-        let fallbackGroup = store.ensureDefaultGroupExists()
-        let currentGroupId: UUID
-        if case .group(let gid) = appState.selectedSidebarItem, store.groups.contains(where: { $0.id == gid }) {
-            currentGroupId = gid
-        } else {
-            currentGroupId = fallbackGroup.id
+        .alert("Empty Trash?", isPresented: $confirmingEmptyTrash) {
+            Button("Cancel", role: .cancel) {}
+            Button("Empty Trash", role: .destructive) { store.emptyTrash() }
+        } message: {
+            Text("The snippets in the trash are deleted permanently. This can't be undone.")
         }
-        
-        let prefix = store.group(for: currentGroupId)?.prefix ?? ";"
-        let newSnippet = Snippet(
-            title: "New Snippet",
-            abbreviation: "\(prefix)abbr\(Int.random(in: 10...99))",
-            content: "Content goes here...",
-            groupId: currentGroupId
-        )
-        store.addSnippet(newSnippet)
-        appState.selectedSnippetId = newSnippet.id
+        .alert(
+            "Delete “\(snippetToPurge?.title ?? "")” permanently?",
+            isPresented: Binding(get: { snippetToPurge != nil }, set: { if !$0 { snippetToPurge = nil } }),
+            presenting: snippetToPurge
+        ) { snippet in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { store.permanentlyDeleteSnippet(id: snippet.id) }
+        } message: { _ in
+            Text("This can't be undone.")
+        }
     }
 }
 
@@ -244,6 +244,8 @@ public struct SnippetRowView: View {
     let isTrashView: Bool
     @ObservedObject var store = SnippetStore.shared
     
+    private var trigger: String { store.trigger(for: snippet) }
+    
     private var group: SnippetGroup? {
         store.group(for: snippet.groupId)
     }
@@ -252,7 +254,8 @@ public struct SnippetRowView: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 // Abbreviation Badge
-                Text(snippet.abbreviation)
+                Text(trigger.isEmpty ? "—" : trigger)
+                    .help(trigger.isEmpty ? "No abbreviation yet, so this snippet can't expand" : "Type \(trigger) to expand")
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)

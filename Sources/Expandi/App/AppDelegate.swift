@@ -7,6 +7,43 @@ import ApplicationServices
 public final class FocusablePanel: NSPanel {
     public override var canBecomeKey: Bool { true }
     public override var canBecomeMain: Bool { true }
+    
+    /// Called when the panel closes for any reason.
+    var onClose: (() -> Void)?
+    
+    /// A panel that takes keyboard input without activating Expandi: the app being typed in stays
+    /// active and gets the keyboard back as soon as the panel closes. Also shows over full-screen apps.
+    static func overlay(size: NSSize, style: NSWindow.StyleMask) -> FocusablePanel {
+        let panel = FocusablePanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: style.union(.nonactivatingPanel),
+            backing: .buffered,
+            defer: false
+        )
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.hasShadow = true
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        return panel
+    }
+    
+    /// Shows the panel on the screen the user is working on: the one with the mouse pointer.
+    func present() {
+        if let area = (NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? .main)?.visibleFrame {
+            setFrameOrigin(NSPoint(x: area.midX - frame.width / 2, y: area.minY + (area.height - frame.height) * 0.6))
+        }
+        orderFrontRegardless()
+        makeKey()
+    }
+    
+    override public func close() {
+        super.close()
+        let handler = onClose
+        onClose = nil
+        handler?()
+    }
 }
 
 // MARK: - Main Window Delegate Proxy
@@ -93,10 +130,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     
     private var statusItem: NSStatusItem?
     private var statusRefreshTimer: Timer?
-    private var quickSearchPanel: NSPanel?
+    private var quickSearchPanel: FocusablePanel?
     private let quickSearchModel = QuickSearchModel()
     private var quickSearchKeyMonitor: Any?
-    private var fillInPanel: NSPanel?
+    private var fillInPanel: FocusablePanel?
     private var targetAppBeforeHUD: NSRunningApplication?
     
     public override init() {
@@ -131,8 +168,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
         ExpandiLog.removeLegacyLogFile()
         
-        let settings = SnippetStore.shared.settings
-        if settings.hideFromDockWhenClosed {
+        if startsHidden {
             isInitialStartupHidden = true
             NSApp.setActivationPolicy(.accessory)
         } else {
@@ -145,12 +181,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         KeyboardMonitor.shared.start()
         
         // Setup Global Hotkey for Quick Search HUD
-        let hotkey = SnippetStore.shared.settings.quickSearchHotkey
-        HotkeyManager.shared.register(shortcut: hotkey) { [weak self] in
-            Task { @MainActor in
-                self?.toggleQuickSearchHUD()
-            }
-        }
+        registerQuickSearchHotkey()
         
         // Setup Status Bar Menu Item
         setupStatusBarItem()
@@ -206,9 +237,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         // Check Accessibility Permissions
         if !KeyboardMonitor.shared.isAccessibilityGranted {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                // If onboarding is not active, present permissions sheet
-                if SnippetStore.shared.settings.hasCompletedOnboarding {
-                    AppState.shared.activeSheet = .permissions
+                // Onboarding leads there by itself. The window is usually hidden at launch, so show it.
+                if SnippetStore.shared.settings.hasCompletedOnboarding, !KeyboardMonitor.shared.isAccessibilityGranted {
+                    AppDelegate.shared?.openPermissions()
                 }
             }
         }
@@ -226,6 +257,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             if self.isInitialStartupHidden {
                 self.isInitialStartupHidden = false
                 self.mainWindow?.alphaValue = 1.0
+            } else if !SnippetStore.shared.settings.hasCompletedOnboarding {
+                self.openMainWindow() // First launch: bring the welcome screen to the front
             }
         }
     }
@@ -252,6 +285,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public func applicationWillTerminate(_ notification: Notification) {
         isTerminating = true
         SnippetStore.shared.flushPendingSaves()
+        TextInjector.shared.restoreClipboardNow()
+    }
+    
+    // MARK: - Settings
+    
+    /// Launch quietly into the menu bar, except when there is something the user has to see first.
+    private var startsHidden: Bool {
+        let settings = SnippetStore.shared.settings
+        return settings.hideFromDockWhenClosed && settings.hasCompletedOnboarding
+    }
+    
+    public func registerQuickSearchHotkey() {
+        HotkeyManager.shared.register(shortcut: SnippetStore.shared.settings.quickSearchHotkey) {
+            Task { @MainActor in
+                AppDelegate.shared?.toggleQuickSearchHUD()
+            }
+        }
+    }
+    
+    /// Applies settings that live outside the store. Call after replacing all settings at once.
+    public func applyAllSettings() {
+        registerQuickSearchHotkey()
+        LaunchAtLoginManager.shared.syncWithSettings()
+        applyMenuBarIconSetting()
+        applyAppearance()
+        updateDockVisibility()
+    }
+    
+    public func applyMenuBarIconSetting() {
+        if SnippetStore.shared.settings.showMenuBarIcon {
+            if statusItem == nil { setupStatusBarItem() }
+        } else if let item = statusItem {
+            statusRefreshTimer?.invalidate()
+            statusRefreshTimer = nil
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+        lastShownStatus = nil
+        updateStatusIcon()
     }
     
     // MARK: - Dock & Window Visibility
@@ -287,8 +359,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         
         if isInitialLaunch {
             isInitialLaunch = false
-            let settings = SnippetStore.shared.settings
-            if settings.hideFromDockWhenClosed {
+            if startsHidden {
                 isInitialStartupHidden = true
                 window.alphaValue = 0
                 window.orderOut(nil)
@@ -505,10 +576,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             .prefix(8)
         
         if !recentSnippets.isEmpty {
-            let recentMenu = NSMenu(title: "Recent Snippets")
+            let recentMenu = NSMenu(title: "Copy Recent Snippet")
             for snippet in recentSnippets {
                 let item = NSMenuItem(
-                    title: "\(snippet.abbreviation) — \(snippet.title)",
+                    title: "\(SnippetStore.shared.trigger(for: snippet)) — \(snippet.title)",
                     action: #selector(handleRecentSnippetClick(_:)),
                     keyEquivalent: ""
                 )
@@ -516,7 +587,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 item.target = self
                 recentMenu.addItem(item)
             }
-            let recentSubmenuItem = NSMenuItem(title: "Recent Snippets", action: nil, keyEquivalent: "")
+            let recentSubmenuItem = NSMenuItem(title: "Copy Recent Snippet", action: nil, keyEquivalent: "")
             recentSubmenuItem.submenu = recentMenu
             menu.addItem(recentSubmenuItem)
         }
@@ -537,10 +608,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let permsItem = NSMenuItem(title: "Check Accessibility Permissions...", action: #selector(openPermissions), keyEquivalent: "")
         permsItem.target = self
         menu.addItem(permsItem)
-        
-        let resetItem = NSMenuItem(title: "Factory Reset...", action: #selector(promptFactoryReset), keyEquivalent: "")
-        resetItem.target = self
-        menu.addItem(resetItem)
         
         menu.addItem(NSMenuItem.separator())
         
@@ -614,7 +681,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         openMainWindow()
         let alert = NSAlert()
         alert.messageText = "Factory Reset Expandi?"
-        alert.informativeText = "Choose whether to reset your library to the default sample snippet pack, or wipe everything and start completely fresh."
+        alert.informativeText = "Choose whether to reset your library to the default sample snippet pack, or wipe everything and start completely fresh. Your settings and statistics are reset too. A copy of your snippets is kept in Settings → Advanced → Backups."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Reset to Default Starter Pack")
         alert.addButton(withTitle: "Wipe All & Start Fresh")
@@ -623,8 +690,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         let response = alert.runModal()
         if response == .alertFirstButtonReturn {
             SnippetStore.shared.resetToDefaults()
+            applyAllSettings()
         } else if response == .alertSecondButtonReturn {
             SnippetStore.shared.wipeEverything(reOnboard: true)
+            applyAllSettings()
         }
     }
     
@@ -645,19 +714,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
 
     @objc private func handleRecentSnippetClick(_ sender: NSMenuItem) {
         guard let snippet = sender.representedObject as? Snippet else { return }
-        evaluateOffMain(snippet) { evaluated in
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(evaluated.text, forType: .string)
-        }
+        copySnippetToClipboard(snippet)
     }
     
     // MARK: - Expansion Pipeline
     
-    /// Macro evaluation can run shell commands and AppleScript, so it never runs on the main thread:
-    /// the keyboard event tap lives on the main run loop and would stall typing system-wide.
-    /// A serial queue also keeps NSAppleScript use to one thread at a time.
-    private static let evaluationQueue = DispatchQueue(label: "app.expandi.evaluate", qos: .userInitiated)
-    
+    /// See `MacroEvaluator.backgroundQueue` for why this never happens on the main thread.
     private func evaluateOffMain(
         _ snippet: Snippet,
         fillInValues: [String: String] = [:],
@@ -665,11 +727,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         then completion: @escaping @MainActor @Sendable (MacroEvaluationResult) -> Void
     ) {
         let allSnippets = SnippetStore.shared.snippets
-        Self.evaluationQueue.async {
+        let groups = SnippetStore.shared.groups
+        MacroEvaluator.backgroundQueue.async {
             let result = MacroEvaluator.shared.evaluate(
                 snippet: snippet,
                 fillInValues: fillInValues,
                 allSnippets: allSnippets,
+                groups: groups,
                 typedTrigger: typedTrigger
             )
             DispatchQueue.main.async {
@@ -678,66 +742,131 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         }
     }
     
-    /// Evaluates the snippet off the main thread, then types the result and records usage.
-    private func expand(
-        _ snippet: Snippet,
-        fillInValues: [String: String] = [:],
-        typedTrigger: String?,
-        backspaceCount: Int,
-        trailingText: String? = nil,
-        typedText: String? = nil
-    ) {
-        evaluateOffMain(snippet, fillInValues: fillInValues, typedTrigger: typedTrigger) { [weak self] result in
-            let settings = SnippetStore.shared.settings
-            if settings.playSoundOnExpansion {
-                SoundPlayer.shared.playExpansionSound(soundName: settings.soundName)
-            }
-            var text = result.text
-            var rtf: Data? = nil
-            var cursorOffset = result.cursorOffsetFromEnd
-            if snippet.type == .formatted {
-                let rendered = RichText.render(markdown: result.text)
-                text = rendered.plain
-                rtf = rendered.rtf
-                if let offset = cursorOffset {
-                    // Count the cursor offset in rendered characters, not Markdown source characters
-                    cursorOffset = RichText.render(markdown: String(result.text.suffix(offset))).plain.count
-                }
-            }
-            if let trailing = trailingText {
-                // Re-type the kept delimiter after the expansion; the cursor offset counts from the end.
-                text += trailing
-                if let offset = cursorOffset { cursorOffset = offset + trailing.count }
-            }
-            let expandedLength = text.count
-            TextInjector.shared.inject(
-                text: text,
-                rtf: rtf,
-                backspaceCount: backspaceCount,
-                cursorOffsetFromEnd: cursorOffset,
-                keyPresses: result.keyPresses,
-                delayMs: settings.expansionDelayMs,
-                clipboardRestoreDelayMs: settings.clipboardRestoreDelayMs
-            ) {
+    /// The expansion being evaluated. Nil once it is being typed, or was given up.
+    private var evaluatingExpansion: UUID?
+    
+    /// Longest time typing is kept back while a snippet's scripts run. Shell macros stop after 5 s.
+    private static let maxHoldTime: TimeInterval = MacroEvaluator.shellTimeout + 1.5
+    
+    /// Evaluates the snippet off the main thread, then replaces what was typed and records usage.
+    /// `match` is nil when the snippet was picked rather than typed: there is nothing to replace or undo.
+    private func expand(_ snippet: Snippet, fillInValues: [String: String] = [:], match: SnippetMatch?) {
+        let store = SnippetStore.shared
+        let monitor = KeyboardMonitor.shared
+        monitor.beginHold()
+        
+        // AppleScripts can show dialogs that need the keyboard, for as long as the user likes. So the
+        // abbreviation goes first, keys are released, and the result is typed wherever the caret is then.
+        if MacroEvaluator.shared.runsAppleScript(snippet, allSnippets: store.snippets, groups: store.groups) {
+            TextInjector.shared.inject(steps: [], backspaceCount: match?.backspaceCount ?? 0, delayMs: store.settings.expansionDelayMs) {
                 Task { @MainActor in
-                    // Offer Backspace-to-undo only when the caret is still at the end of the expansion.
-                    if let typedText, !typedText.isEmpty, settings.backspaceUndoesExpansion,
-                       result.cursorOffsetFromEnd == nil, result.keyPresses.isEmpty {
-                        KeyboardMonitor.shared.armUndo(PendingUndo(
-                            insertedLength: expandedLength,
-                            originalText: typedText,
-                            expiresAt: Date().addingTimeInterval(30)
-                        ))
+                    monitor.endHold()
+                    self.evaluateOffMain(snippet, fillInValues: fillInValues, typedTrigger: match?.typedAbbreviation) { result in
+                        monitor.beginHold()
+                        self.type(result, of: snippet, match: match, backspaceCount: 0)
                     }
-                    SnippetStore.shared.recordSnippetUsage(
-                        snippetId: snippet.id,
-                        abbreviationLength: backspaceCount,
-                        expandedLength: expandedLength
-                    )
-                    self?.rebuildStatusBarMenu()
                 }
+            }
+            return
+        }
+        
+        let id = UUID()
+        evaluatingExpansion = id
+        let targetApp = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maxHoldTime) { [weak self] in
+            guard let self, self.evaluatingExpansion == id else { return }
+            logExpandiError("Expansion gave up: evaluating the snippet took too long")
+            self.evaluatingExpansion = nil
+            monitor.endHold(sending: match?.heldDelimiter)
+        }
+        
+        evaluateOffMain(snippet, fillInValues: fillInValues, typedTrigger: match?.typedAbbreviation) { [weak self] result in
+            guard let self, self.evaluatingExpansion == id else { return }
+            self.evaluatingExpansion = nil
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetApp, !monitor.clickedWhileHolding else {
+                // The user moved to another app or clicked elsewhere: deleting and pasting there would damage its content.
+                monitor.endHold()
+                return
+            }
+            self.type(result, of: snippet, match: match, backspaceCount: match?.backspaceCount ?? 0)
+        }
+    }
+    
+    private func type(_ result: MacroEvaluationResult, of snippet: Snippet, match: SnippetMatch?, backspaceCount: Int) {
+        let settings = SnippetStore.shared.settings
+        if settings.playSoundOnExpansion {
+            SoundPlayer.shared.playExpansionSound(soundName: settings.soundName)
+        }
+        
+        var expandedLength = 0
+        var steps: [TextInjector.Step] = result.steps.map { step in
+            switch step {
+            case .key(let name):
+                return .key(name)
+            case .text(let source):
+                let rendered = snippet.type == .formatted ? RichText.render(markdown: source) : nil
+                let text = rendered?.plain ?? source
+                expandedLength += text.count
+                return .text(text, rtf: rendered?.rtf)
             }
         }
+        var cursorOffset = result.canPlaceCursor ? result.cursorOffsetFromEnd : nil
+        if let offset = cursorOffset, snippet.type == .formatted {
+            // Count the cursor offset in rendered characters, not Markdown source characters
+            cursorOffset = RichText.render(markdown: String(result.text.suffix(offset))).plain.count
+        }
+        if let trailing = match?.delimiterToReinsert {
+            // The delimiter was deleted with the abbreviation; the cursor offset counts from the end.
+            if case .text(let text, let rtf)? = steps.last {
+                steps[steps.count - 1] = .text(text + trailing, rtf: rtf.map { _ in RichText.render(markdown: trailingSource(of: result) + trailing).rtf ?? Data() })
+            } else {
+                steps.append(.text(trailing, rtf: nil))
+            }
+            expandedLength += trailing.count
+            if let offset = cursorOffset { cursorOffset = offset + trailing.count }
+        }
+        
+        let heldDelimiter = match?.keepDelimiter == true ? match?.heldDelimiter : nil
+        let undo = settings.backspaceUndoesExpansion && result.cursorOffsetFromEnd == nil && result.keyPresses.isEmpty
+            ? pendingUndo(for: match, expandedLength: expandedLength) : nil
+        let insertedLength = expandedLength
+        
+        TextInjector.shared.inject(
+            steps: steps,
+            backspaceCount: backspaceCount,
+            cursorOffsetFromEnd: cursorOffset,
+            delayMs: settings.expansionDelayMs,
+            clipboardRestoreDelayMs: settings.clipboardRestoreDelayMs
+        ) {
+            Task { @MainActor in
+                KeyboardMonitor.shared.endHold(sending: heldDelimiter, thenArm: undo)
+                SnippetStore.shared.recordSnippetUsage(
+                    snippetId: snippet.id,
+                    abbreviationLength: match?.typedAbbreviation.count ?? 0,
+                    expandedLength: insertedLength
+                )
+            }
+        }
+    }
+    
+    private func trailingSource(of result: MacroEvaluationResult) -> String {
+        if case .text(let source)? = result.steps.last { return source }
+        return ""
+    }
+    
+    /// Backspace-to-undo for an expansion, or nil if deleting it wouldn't bring back what was there.
+    private func pendingUndo(for match: SnippetMatch?, expandedLength: Int) -> PendingUndo? {
+        guard let match, !match.typedText.isEmpty else { return nil }
+        var length = expandedLength
+        if match.heldDelimiter != nil, match.keepDelimiter, let delimiter = match.typedDelimiter {
+            // Tab and Return may have moved the focus or sent a message.
+            guard delimiter != "\t", delimiter != "\n" else { return nil }
+            length += delimiter.count
+        }
+        // Very long expansions are quicker to undo with ⌘Z in the app itself.
+        guard length <= 2_000 else { return nil }
+        return PendingUndo(insertedLength: length, originalText: match.typedText, expiresAt: Date().addingTimeInterval(30))
     }
     
     // MARK: - KeyboardMonitorDelegate
@@ -745,31 +874,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     public nonisolated func keyboardMonitorDidRequestUndo(_ undo: PendingUndo) {
         Task { @MainActor in
             TextInjector.shared.inject(
-                text: undo.originalText,
+                steps: [.text(undo.originalText, rtf: nil)],
                 backspaceCount: undo.insertedLength,
                 delayMs: SnippetStore.shared.settings.expansionDelayMs,
                 clipboardRestoreDelayMs: SnippetStore.shared.settings.clipboardRestoreDelayMs
-            )
+            ) {
+                Task { @MainActor in KeyboardMonitor.shared.endHold() }
+            }
         }
     }
     
     public nonisolated func keyboardMonitorDidMatchSnippet(_ match: SnippetMatch) {
         Task { @MainActor in
-            self.handleSnippetExpansion(match: match)
+            // If snippet has dynamic fill-ins, bring up the Fill-In HUD dialog
+            if self.fillInFields(of: match.snippet).isEmpty {
+                self.expand(match.snippet, match: match)
+            } else {
+                self.showFillInModal(snippet: match.snippet, match: match)
+            }
         }
     }
     
-    private func handleSnippetExpansion(match: SnippetMatch) {
-        let snippet = match.snippet
-        
-        // If snippet has dynamic fill-ins, bring up the Fill-In HUD dialog
-        if snippet.hasFillIns {
-            showFillInModal(snippet: snippet, match: match)
-            return
-        }
-        
-        expand(snippet, typedTrigger: match.typedAbbreviation, backspaceCount: match.backspaceCount,
-               trailingText: match.delimiterToReinsert, typedText: match.typedText)
+    private func fillInFields(of snippet: Snippet) -> [FillInField] {
+        MacroEvaluator.shared.fillInFields(for: snippet, allSnippets: SnippetStore.shared.snippets, groups: SnippetStore.shared.groups)
     }
     
     // MARK: - Quick Search HUD
@@ -782,28 +909,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
         
         targetAppBeforeHUD = NSWorkspace.shared.frontmostApplication
         
-        // Reuse one panel; only its SwiftUI content is rebuilt so the search starts fresh each time.
-        let panel: NSPanel
-        if let existing = quickSearchPanel {
-            panel = existing
-        } else {
-            panel = FocusablePanel(
-                contentRect: NSRect(x: 0, y: 0, width: 620, height: 380),
-                styleMask: [.borderless, .nonactivatingPanel],
-                backing: .buffered,
-                defer: false
-            )
-            panel.isFloatingPanel = true
-            panel.level = .floating
-            panel.hasShadow = true
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.isReleasedWhenClosed = false
-        }
-        panel.center()
-        
+        // Reuse one panel; the model is reset so the search starts fresh each time.
+        let panel = quickSearchPanel ?? FocusablePanel.overlay(size: NSSize(width: 620, height: 380), style: .borderless)
         quickSearchModel.reset()
         if quickSearchPanel == nil {
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
             let quickSearchView = QuickSearchView(
                 model: quickSearchModel,
                 onSelectSnippet: { [weak self] snippet in
@@ -816,11 +927,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
             )
             panel.contentView = NSHostingView(rootView: quickSearchView)
             self.quickSearchPanel = panel
+            // Clicking anywhere else dismisses it, like Spotlight
+            NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.closeQuickSearch() }
+            }
         }
         installQuickSearchKeys()
-        
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        panel.present()
     }
     
     private func closeQuickSearch() {
@@ -847,7 +962,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
                 case 8 where mods == .command:                         // ⌘C
                     if let snippet = self.quickSearchModel.selected {
                         self.closeQuickSearch()
-                        self.targetAppBeforeHUD?.activate()
                         self.copySnippetToClipboard(snippet)
                     }
                 default:
@@ -861,9 +975,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     
     /// Evaluates a snippet (asking for fill-ins first if it has any) and puts the result on the clipboard.
     private func copySnippetToClipboard(_ snippet: Snippet) {
-        if snippet.hasFillIns {
-            let match = SnippetMatch(snippet: snippet, typedAbbreviation: snippet.abbreviation, backspaceCount: 0, keepDelimiter: false)
-            showFillInModal(snippet: snippet, match: match, copyInsteadOfTyping: true)
+        guard fillInFields(of: snippet).isEmpty else {
+            showFillInModal(snippet: snippet, match: nil, copyInsteadOfTyping: true)
             return
         }
         evaluateOffMain(snippet) { result in
@@ -886,71 +999,70 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate,
     }
     
     private func insertSnippetFromHUD(_ snippet: Snippet) {
-        // Reactivate target application
-        targetAppBeforeHUD?.activate()
+        // Expandi never became active, unless Quick Search was opened from its own window
+        if targetAppBeforeHUD?.isActive == false { targetAppBeforeHUD?.activate() }
         
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self = self else { return }
-            
-            if snippet.hasFillIns {
-                let match = SnippetMatch(snippet: snippet, typedAbbreviation: snippet.abbreviation, backspaceCount: 0, keepDelimiter: false)
-                self.showFillInModal(snippet: snippet, match: match)
+            if self.fillInFields(of: snippet).isEmpty {
+                self.expand(snippet, match: nil)
             } else {
-                self.expand(snippet, typedTrigger: nil, backspaceCount: 0)
+                self.showFillInModal(snippet: snippet, match: nil)
             }
         }
     }
     
     // MARK: - Fill-in Modal
     
-    private func showFillInModal(snippet: Snippet, match: SnippetMatch, copyInsteadOfTyping: Bool = false) {
-        let previousApp = NSWorkspace.shared.frontmostApplication
+    private func showFillInModal(snippet: Snippet, match: SnippetMatch?, copyInsteadOfTyping: Bool = false) {
+        fillInPanel?.close() // One form at a time; closing counts as cancelling
         
-        let panel = FocusablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
-            styleMask: [.titled, .closable, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
+        let previousApp = NSWorkspace.shared.frontmostApplication
+        let store = SnippetStore.shared
+        let panel = FocusablePanel.overlay(size: NSSize(width: 500, height: 420), style: [.titled, .closable])
         panel.title = "Expandi — Fill in Variables"
-        panel.level = .floating
-        panel.hasShadow = true
-        panel.center()
+        
+        // Cancelling, Esc and the close button all leave what was typed as it was, delimiter included.
+        panel.onClose = { [weak self] in
+            self?.fillInPanel = nil
+            guard let key = match?.heldDelimiter, match?.typedDelimiter != "\t", match?.typedDelimiter != "\n" else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { TextInjector.shared.send(key) }
+        }
         
         let dialogView = FillInDialogView(
             snippet: snippet,
-            allSnippets: SnippetStore.shared.snippets,
-            rememberedValues: SnippetStore.shared.lastFillInValues(for: snippet.id),
+            trigger: store.trigger(for: snippet),
+            allSnippets: store.snippets,
+            groups: store.groups,
+            rememberedValues: store.lastFillInValues(for: snippet.id),
+            confirmTitle: copyInsteadOfTyping ? "Copy to Clipboard" : "Expand & Insert",
             onConfirm: { [weak self, weak panel] fillInValues in
-                panel?.orderOut(nil)
-                SnippetStore.shared.rememberFillInValues(fillInValues, for: snippet.id)
+                panel?.onClose = nil
+                panel?.close()
+                self?.fillInPanel = nil
+                store.rememberFillInValues(fillInValues, for: snippet.id)
                 if copyInsteadOfTyping {
                     self?.evaluateOffMain(snippet, fillInValues: fillInValues) { result in
                         AppDelegate.putOnClipboard(result.text, isRichText: snippet.type == .formatted)
                     }
                     return
                 }
-                previousApp?.activate()
-                
+                if previousApp?.isActive == false { previousApp?.activate() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                    self?.expand(
-                        snippet,
-                        fillInValues: fillInValues,
-                        typedTrigger: match.typedAbbreviation,
-                        backspaceCount: match.backspaceCount,
-                        trailingText: match.delimiterToReinsert,
-                        typedText: match.typedText
-                    )
+                    self?.expand(snippet, fillInValues: fillInValues, match: match)
                 }
             },
             onCancel: { [weak panel] in
-                panel?.orderOut(nil)
+                panel?.close()
             }
         )
         
-        panel.contentView = NSHostingView(rootView: dialogView)
-        self.fillInPanel = panel
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        let content = NSHostingView(rootView: dialogView)
+        panel.contentView = content
+        panel.setContentSize(content.fittingSize)
+        fillInPanel = panel
+        panel.present()
+        // Keys typed since the abbreviation go into the form, which is where the user is typing now
+        KeyboardMonitor.shared.endHold()
     }
 }

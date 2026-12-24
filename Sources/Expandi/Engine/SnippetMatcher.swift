@@ -26,7 +26,8 @@ public struct SnippetMatcher: Sendable {
             let group = groupsById[snippet.groupId]
             // If group exists, ensure it is enabled; if group doesn't exist, allow fallback
             if let group, !group.isEnabled { continue }
-            let full = snippet.effectiveAbbreviation(withGroupPrefix: group?.prefix ?? "")
+            // Empty for unfinished snippets, which must never fire
+            let full = snippet.trigger(withGroupPrefix: group?.prefix ?? "")
             guard let last = full.last else { continue }
             let entry = Entry(snippet: snippet, fullAbbreviation: full, excludedApps: Set(group?.excludedApps ?? []))
             let key = last.lowercased()

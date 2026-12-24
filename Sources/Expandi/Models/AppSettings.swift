@@ -103,6 +103,18 @@ public struct AppSettings: Codable, Sendable {
         self.colorScheme = colorScheme
     }
     
+    public var newSnippetDelimiterMode: DelimiterMode {
+        defaultDelimiterMode == "afterDelimiter" ? .afterDelimiter(keepDelimiter: true) : .immediate
+    }
+    
+    public var newSnippetCaseSensitivity: CaseSensitivity {
+        switch defaultCaseSensitivity {
+        case "exactMatch": return .exactMatch
+        case "ignoreCase": return .ignoreCase
+        default: return .adaptCase
+        }
+    }
+    
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.isExpansionEnabled = try container.decodeIfPresent(Bool.self, forKey: .isExpansionEnabled) ?? true

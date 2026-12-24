@@ -6,6 +6,8 @@ public enum RichText {
     public struct Rendered {
         public let plain: String
         public let rtf: Data?
+        /// For previews.
+        public let attributed: NSAttributedString
     }
 
     /// Content imported from other expanders is HTML (<span>, <div>, <br>); everything else is Markdown.
@@ -20,7 +22,7 @@ public enum RichText {
         }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         guard let parsed = try? AttributedString(markdown: markdown, options: options) else {
-            return Rendered(plain: markdown, rtf: nil)
+            return Rendered(plain: markdown, rtf: nil, attributed: NSAttributedString(string: markdown))
         }
 
         let base = NSFont.systemFont(ofSize: baseFontSize)
@@ -52,7 +54,7 @@ public enum RichText {
             from: NSRange(location: 0, length: result.length),
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
         )
-        return Rendered(plain: result.string, rtf: rtf)
+        return Rendered(plain: result.string, rtf: rtf, attributed: result)
     }
 
     private static func renderHTML(_ html: String) -> Rendered? {
@@ -70,6 +72,6 @@ public enum RichText {
             from: NSRange(location: 0, length: trimmed.length),
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
         )
-        return Rendered(plain: trimmed.string, rtf: rtf)
+        return Rendered(plain: trimmed.string, rtf: rtf, attributed: trimmed)
     }
 }

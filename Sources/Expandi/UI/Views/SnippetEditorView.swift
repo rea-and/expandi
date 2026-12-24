@@ -9,6 +9,10 @@ public struct SnippetEditorView: View {
     @State private var tagInput: String = ""
     /// Output of an explicit "Run Scripts" preview, valid only for the exact content it was run on.
     @State private var scriptPreview: (content: String, text: String)? = nil
+    @State private var isRunningScripts = false
+    @State private var confirmingPurge = false
+    @StateObject private var caret = EditorCaret()
+    @FocusState private var isAbbreviationFocused: Bool
     
     enum ActiveEditorSheet: Identifiable {
         case fillIn(FillInInsertType)
@@ -67,6 +71,11 @@ public struct SnippetEditorView: View {
     public var body: some View {
         if let snippet = currentSnippet {
             VStack(spacing: 0) {
+                if snippet.isDeleted {
+                    trashBanner(for: snippet)
+                    Divider()
+                }
+                
                 // Top Bar: Content Type & Action Buttons
                 HStack(spacing: 12) {
                     HStack(spacing: 6) {
@@ -108,7 +117,8 @@ public struct SnippetEditorView: View {
                             .font(.system(size: 13))
                     }
                     .buttonStyle(.plain)
-                    .help("Favorite Snippet")
+                    .accessibilityLabel(snippet.isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                    .help(snippet.isFavorite ? "Remove from Favorites" : "Add to Favorites")
                     
                     // Duplicate Button
                     Button {
@@ -120,10 +130,11 @@ public struct SnippetEditorView: View {
                             .font(.system(size: 13))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Duplicate Snippet")
                     .help("Duplicate Snippet")
                     
                     // Delete Button
-                    Button(role: .destructive) {
+                    if !snippet.isDeleted { Button(role: .destructive) {
                         store.deleteSnippet(id: snippet.id)
                         appState.selectedSnippetId = nil
                     } label: {
@@ -133,7 +144,9 @@ public struct SnippetEditorView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Move to Trash")
+                    .accessibilityLabel("Move to Trash") }
                 }
+                .disabled(snippet.isDeleted)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(.bar)
@@ -157,7 +170,7 @@ public struct SnippetEditorView: View {
                         }
                         
                         Section("Combined Date & Timestamps") {
-                            Button("ISO 8601 Timestamp") { insertMacro("{{date:yyyy-MM-dd}}T{{time:HH:mm:ss}}Z", into: snippet) }
+                            Button("ISO 8601 Timestamp") { insertMacro("{{date:yyyy-MM-dd'T'HH:mm:ssXXX}}", into: snippet) }
                             Button("Standard Date & Time") { insertMacro("{{date:yyyy-MM-dd}} {{time:HH:mm}}", into: snippet) }
                             Button("Unix Epoch Seconds") { insertMacro("{{timestamp}}", into: snippet) }
                         }
@@ -291,14 +304,6 @@ public struct SnippetEditorView: View {
                         } label: {
                             Label("Popup Menu", systemImage: "arrow.up.right.square")
                         }
-                        
-                        Divider()
-                        
-                        Button {
-                            insertMacro("{{show_at_top}}", into: snippet)
-                        } label: {
-                            Label("Show at Top", systemImage: "square")
-                        }
                     } label: {
                         HStack(spacing: 2) {
                             Image(systemName: "doc.text")
@@ -337,6 +342,7 @@ public struct SnippetEditorView: View {
                     
                     Spacer()
                 }
+                .disabled(snippet.isDeleted)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 6)
                 .background(Color.secondary.opacity(0.04))
@@ -344,17 +350,20 @@ public struct SnippetEditorView: View {
                 Divider()
                 
                 // Content TextEditor
-                TextEditor(text: Binding(
-                    get: { snippet.content },
-                    set: { newContent in
-                        var updated = snippet
-                        updated.content = newContent
-                        store.updateSnippet(updated)
-                    }
-                ))
-                .font(.system(size: 13, design: .monospaced))
-                .lineSpacing(4)
-                .padding(12)
+                MacroTextEditor(
+                    text: Binding(
+                        get: { snippet.content },
+                        set: { newContent in
+                            // Read the snippet again: it may have changed since this view was drawn
+                            guard var updated = store.snippets.first(where: { $0.id == snippet.id }) else { return }
+                            updated.content = newContent
+                            store.updateSnippet(updated)
+                        }
+                    ),
+                    documentID: snippet.id,
+                    isEditable: !snippet.isDeleted,
+                    caret: caret
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 
                 Divider()
@@ -398,12 +407,16 @@ public struct SnippetEditorView: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                         .frame(maxWidth: 200)
+                        .focused($isAbbreviationFocused)
+                        // Typing ";sig2" here must not expand ";sig" in the middle
+                        .onChange(of: isAbbreviationFocused) { _, focused in KeyboardMonitor.shared.isEditingAbbreviation = focused }
+                        .onDisappear { KeyboardMonitor.shared.isEditingAbbreviation = false }
                         
                         if let issue = abbreviationIssues.first {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
-                                .help(abbreviationIssues.map(\.message).joined(separator: "\n"))
-                            Text(issue.message)
+                                .help(abbreviationIssues.map { $0.message(trigger: store.trigger) }.joined(separator: "\n"))
+                            Text(issue.message(trigger: store.trigger))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.orange)
                                 .lineLimit(2)
@@ -424,6 +437,14 @@ public struct SnippetEditorView: View {
                         }
                         .frame(maxWidth: 240)
                         
+                        // The group's prefix is part of what has to be typed
+                        if let trigger = Optional(store.trigger(for: snippet)), !trigger.isEmpty, trigger != snippet.abbreviation {
+                            Text("Type \(Text(trigger).font(.system(size: 11, weight: .bold, design: .monospaced)))")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .help("This group adds its prefix to every abbreviation")
+                        }
+                        
                         Spacer()
                     }
                     
@@ -442,29 +463,31 @@ public struct SnippetEditorView: View {
                                 store.updateSnippet(updated)
                             }
                         )) {
-                            ForEach(store.groups) { group in
+                            ForEach(store.sortedGroups) { group in
                                 Label(group.name, systemImage: group.iconName).tag(group.id)
                             }
                         }
                         .frame(maxWidth: 200)
                         
                         Picker("", selection: Binding(
-                            get: { snippet.delimiterMode.isImmediate ? "immediate" : "delimiter" },
+                            get: { snippet.delimiterMode },
                             set: { mode in
                                 var updated = snippet
-                                updated.delimiterMode = (mode == "immediate") ? .immediate : .afterDelimiter(keepDelimiter: true)
+                                updated.delimiterMode = mode
                                 store.updateSnippet(updated)
                             }
                         )) {
-                            Text("Expand Immediately").tag("immediate")
-                            Text("Expand After Delimiter").tag("delimiter")
+                            Text("Expand Immediately").tag(DelimiterMode.immediate)
+                            Text("After a Delimiter, Keeping It").tag(DelimiterMode.afterDelimiter(keepDelimiter: true))
+                            Text("After a Delimiter, Removing It").tag(DelimiterMode.afterDelimiter(keepDelimiter: false))
                         }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 240)
+                        .frame(maxWidth: 260)
+                        .help("A delimiter is a space, Tab, Return or punctuation mark typed after the abbreviation")
                         
                         Spacer()
                     }
                 }
+                .disabled(snippet.isDeleted)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
                 .background(Color.secondary.opacity(0.04))
@@ -498,6 +521,7 @@ public struct SnippetEditorView: View {
                                 return MacroEvaluator.shared.evaluate(
                                     snippet: snippet,
                                     allSnippets: store.snippets,
+                                    groups: store.groups,
                                     allowScripts: false
                                 ).text
                             }()
@@ -509,29 +533,28 @@ public struct SnippetEditorView: View {
                                         .font(.system(size: 11))
                                         .foregroundStyle(.secondary)
                                     Spacer()
-                                    Button("Run Scripts") {
-                                        let text = MacroEvaluator.shared.evaluate(
-                                            snippet: snippet,
-                                            allSnippets: store.snippets
-                                        ).text
-                                        scriptPreview = (snippet.content, text)
-                                    }
-                                    .controlSize(.small)
+                                    if isRunningScripts { ProgressView().controlSize(.small) }
+                                    Button("Run Scripts") { runScripts(of: snippet) }
+                                        .controlSize(.small)
+                                        .disabled(isRunningScripts)
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.top, 8)
                             }
                             ScrollView {
-                                Text(previewText.isEmpty ? "(Empty output)" : previewText)
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                SnippetPreviewText(
+                                    text: previewText.isEmpty ? "(Empty output)" : previewText,
+                                    isRichText: snippet.type == .formatted && !previewText.isEmpty
+                                )
                                     .textSelection(.enabled)
                                     .padding(10)
                             }
                             
                         case .tester:
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Test typing your abbreviation '\(snippet.abbreviation)' in this field:")
+                                Text(store.trigger(for: snippet).isEmpty
+                                     ? "Set an abbreviation first, then type it here to test it."
+                                     : "Type \(store.trigger(for: snippet)) here. It should be replaced by the snippet.")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
                                 
@@ -543,14 +566,10 @@ public struct SnippetEditorView: View {
                                         .controlSize(.small)
                                 }
                                 
-                                if testInput.contains(snippet.abbreviation) {
-                                    HStack {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(.green)
-                                        Text("Abbreviation matched! Expandi expands this globally.")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(.green)
-                                    }
+                                if let problem = testProblem(for: snippet) {
+                                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.orange)
                                 }
                             }
                             .padding(10)
@@ -609,7 +628,7 @@ public struct SnippetEditorView: View {
                             .padding(10)
                         }
                     }
-                    .frame(height: 85)
+                    .frame(height: 110)
                     .background(Color.secondary.opacity(0.02))
                 }
             }
@@ -644,15 +663,7 @@ public struct SnippetEditorView: View {
                     
                     HStack(spacing: 12) {
                         Button("Create Snippet") {
-                            let group = store.ensureDefaultGroupExists()
-                            let newSnippet = Snippet(
-                                title: "My First Snippet",
-                                abbreviation: ";hello",
-                                content: "Hello, World! Created with Expandi.",
-                                groupId: group.id
-                            )
-                            store.addSnippet(newSnippet)
-                            appState.selectedSnippetId = newSnippet.id
+                            appState.createSnippet()
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.regular)
@@ -671,9 +682,60 @@ public struct SnippetEditorView: View {
     }
     
     private func insertMacro(_ macroString: String, into snippet: Snippet) {
+        if caret.insert(macroString) { return }
         var updated = snippet
         updated.content.append(macroString)
         store.updateSnippet(updated)
+    }
+    
+    private func trashBanner(for snippet: Snippet) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "trash").foregroundStyle(.secondary)
+            Text("This snippet is in the trash and doesn't expand.")
+                .font(.system(size: 12))
+            Spacer()
+            Button("Restore") { store.restoreSnippet(id: snippet.id) }
+                .buttonStyle(.borderedProminent)
+            Button("Delete Permanently...", role: .destructive) { confirmingPurge = true }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color.orange.opacity(0.1))
+        .alert("Delete “\(snippet.title)” permanently?", isPresented: $confirmingPurge) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                appState.selectedSnippetId = nil
+                store.permanentlyDeleteSnippet(id: snippet.id)
+            }
+        } message: {
+            Text("This can't be undone.")
+        }
+    }
+    
+    /// Runs off the main thread: scripts can take seconds, and typing in every app waits for the main thread.
+    private func runScripts(of snippet: Snippet) {
+        let snippets = store.snippets
+        let groups = store.groups
+        isRunningScripts = true
+        MacroEvaluator.backgroundQueue.async {
+            let text = MacroEvaluator.shared.evaluate(snippet: snippet, allSnippets: snippets, groups: groups).text
+            DispatchQueue.main.async {
+                isRunningScripts = false
+                scriptPreview = (snippet.content, text)
+            }
+        }
+    }
+    
+    /// Why the abbreviation typed in the tester was not replaced.
+    private func testProblem(for snippet: Snippet) -> String? {
+        let trigger = store.trigger(for: snippet)
+        guard !trigger.isEmpty, testInput.lowercased().hasSuffix(trigger.lowercased()) else { return nil }
+        if !store.settings.isExpansionEnabled { return "Expansion is paused." }
+        if !KeyboardMonitor.shared.isAccessibilityGranted { return "Expandi needs Accessibility permission to expand snippets." }
+        if store.group(for: snippet.groupId)?.isEnabled == false { return "This snippet's group is turned off." }
+        if !snippet.delimiterMode.isImmediate { return "Now type a space or a punctuation mark." }
+        return nil
     }
 }
 
@@ -699,7 +761,7 @@ public struct DateFormatBuilderSheet: View {
         ("Short Weekday (e.g. Tue)", "EEE"),
         ("Compact (YYYYMMDD)", "yyyyMMdd"),
         ("Date & Time (YYYY-MM-DD HH:mm)", "yyyy-MM-dd HH:mm"),
-        ("ISO 8601 Complete Timestamp", "yyyy-MM-dd'T'HH:mm:ss'Z'"),
+        ("ISO 8601 Complete Timestamp", "yyyy-MM-dd'T'HH:mm:ssXXX"),
         ("12-Hour Time (h:mm a)", "h:mm a"),
         ("24-Hour Time (HH:mm:ss)", "HH:mm:ss")
     ]
@@ -831,7 +893,7 @@ public struct FillInBuilderSheet: View {
     @State private var defaultValue: String = ""
     @State private var optionsString: String = "Option 1, Option 2, Option 3"
     @State private var optionalContent: String = "Content to include when checked"
-    @State private var dateFormat: String = "YYYY-MM-dd"
+    @State private var dateFormat: String = "yyyy-MM-dd"
     
     public var body: some View {
         VStack(spacing: 16) {
@@ -847,7 +909,7 @@ public struct FillInBuilderSheet: View {
                 case .multiLine:
                     TextField("Default Notes (optional):", text: $defaultValue)
                 case .datePicker:
-                    TextField("Date Format (e.g. YYYY-MM-dd):", text: $dateFormat)
+                    TextField("Date Format (e.g. yyyy-MM-dd):", text: $dateFormat)
                 case .popupMenu:
                     TextField("Menu Choices (comma-separated):", text: $optionsString)
                     TextField("Default Selection:", text: $defaultValue)
