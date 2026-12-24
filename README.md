@@ -1,186 +1,159 @@
+<div align="center">
+
+<img src="docs/images/icon.png" width="112" alt="Expandi app icon">
+
 # Expandi
 
-A polished, native macOS text expansion and snippet management application built with Swift and SwiftUI.
+**Type less. Say more.**<br>
+A fast, native text expander and snippet manager for macOS.
 
-Expandi monitors keystroke abbreviations system-wide across all your applications and instantaneously expands them into rich snippets, boilerplate emails, code blocks, dynamic dates, and interactive fill-in forms.
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-111111?logo=apple&logoColor=white)
+![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)
+![Dependencies: none](https://img.shields.io/badge/dependencies-none-2ea44f)
 
----
+[Features](#features) · [Install](#install) · [Macros](#macros) · [Privacy](#privacy) · [Development](#development)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/quick-search-dark.png">
+  <img src="docs/images/quick-search-light.png" width="620" alt="Quick Search listing snippets that match “date”, with a live preview">
+</picture>
+
+</div>
+
+<br>
+
+Type a short abbreviation in any app and Expandi replaces it with the full text: a signature, a reply, a block of code, today's date, or a template that asks you for the details first.
+
+```text
+;sig       →  your full email signature
+;today     →  December 24, 2026
+;meeting   →  a meeting request, after asking who it is for and how long
+```
 
 ## Features
 
-### 1. Global Keystroke Interception & Expansion Engine
-- **Instant Expansion**: Expands immediately as soon as the abbreviation is typed (e.g., `;sig` -> full signature).
-- **Delimiter-Triggered Expansion**: Expands only after typing a word delimiter (Space, Return, Tab, punctuation `,`, `.`, `;`, `:`), with options to keep or discard the delimiter.
-- **Adaptive Case Matching**:
-  - *Adapt to Typed Case*: Typing `;date` -> `today`, `;Date` -> `Today`, `;DATE` -> `TODAY`. An abbreviation typed exactly as you defined it (e.g. `NYC`) never changes the snippet's casing.
-  - *Exact Match Only*: Only triggers when the casing matches exactly.
-  - *Case-Insensitive*: Expands stored casing regardless of what was typed.
-- **Type Ahead**: Keys you press while a snippet is being inserted are kept back and delivered right after it, in order.
-- **Backspace to Undo**: Pressing Backspace right after an expansion turns it back into the abbreviation you typed (can be turned off in Settings).
-- **Excluded Applications**: Choose apps where nothing expands (e.g. password managers or terminal), for the whole library or per group.
-- **Clipboard Restoration**: Snippet expansion via clipboard preserves and restores your previous pasteboard contents.
-- **Subtle Audio Feedback**: Optional audio confirmation upon expansion with selectable macOS system sounds (*Tink*, *Pop*, *Glass*, *Purr*, etc.).
+**Expands anywhere you type**
+- Expand immediately, or after a space, Tab, Return or punctuation mark.
+- Follows your casing: `;hello`, `;Hello` and `;HELLO` each give a matching result.
+- Keep typing at full speed. Keys pressed during an expansion arrive right after it, in order.
+- Press <kbd>⌫</kbd> straight after an expansion to get your abbreviation back.
+- Your clipboard is restored after every expansion.
 
----
+**Quick Search**
+- Press <kbd>⌥</kbd> <kbd>Space</kbd> (or your own shortcut) to find any snippet by abbreviation, title, tag or content.
+- <kbd>↵</kbd> inserts it into the app you were using, and <kbd>⌘</kbd> <kbd>C</kbd> copies it.
 
-### 2. Comprehensive Fill-In Forms & Variables
+**Templates and automation**
+- Fill-in forms with text fields, menus, date pickers and optional sections, plus a live preview.
+- Dates and date math, clipboard contents, cursor placement, key presses and nested snippets.
+- Output from shell commands and AppleScript.
+- Rich text snippets written in Markdown or HTML.
 
-Expandi supports all standard interactive fill-in field types:
+**An organised library**
+- Groups with their own prefix, color, on/off switch and excluded apps, plus tags, favorites and a trash.
+- Import from CSV, JSON and TextExpander-style CSV files. Export to CSV or JSON.
+- Daily backups, and an extra copy before anything that replaces or deletes your library.
 
-| Fill-In Type | Syntax | Description |
-| :--- | :--- | :--- |
-| **Single Line Field** | `{{fill:Field Name}}`<br>`{{fill:Field Name:default=Val}}` | Single-line text input for names, subject lines, customer IDs. |
-| **Multi Line Field** | `{{multiline:Notes}}`<br>`{{multiline:Notes:default=Val}}` | Multi-line text editor for paragraphs, notes, or explanations. |
-| **Date Picker** | `{{datepicker:Date:format=YYYY-MM-dd}}` | Interactive graphical macOS calendar date picker. |
-| **Optional Section** | `{{opt:Include title:Senior Engineer\n}}` | Checkbox toggle that includes or excludes a block of text. |
-| **Popup Menu** | `{{choice:Dept:Sales,Support,Billing:default=Support}}` | Dropdown menu allowing selection from predefined choices. |
+<table>
+<tr>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/fill-in-dark.png">
+  <img src="docs/images/fill-in-light.png" alt="Fill-in form for a meeting request, with a live preview">
+</picture>
+<p align="center"><sub><b>Fill-in forms</b> preview the result as you type</sub></p>
+</td>
+<td width="50%" valign="top">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/stats-dark.png">
+  <img src="docs/images/stats-light.png" alt="Statistics window with totals and a chart of expansions per day">
+</picture>
+<p align="center"><sub><b>Statistics</b> show what your snippets save you</sub></p>
+</td>
+</tr>
+</table>
 
-Fields inside nested snippets are asked for too, and Shell Script and AppleScript snippets can use fields: the values reach the script as data, never as code.
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/editor-dark.png">
+  <img src="docs/images/editor-light.png" width="680" alt="Snippet editor with macros, abbreviation settings and a live preview">
+</picture>
+<br>
+<sub><b>The editor</b> inserts macros at the cursor and previews the result</sub>
+</div>
 
-When a snippet with dynamic fill-ins is triggered, Expandi presents a floating, non-activating modal HUD over your active window. As you fill out the fields, a live result preview updates in real time. Press **Return** (or **⌘↵** from a multi-line field) to insert directly into your target app, or **⎋** to cancel.
+## Install
 
----
+You need macOS 14 or later and a Swift 6 toolchain (Xcode or its Command Line Tools).
 
-### 3. Dynamic Macros & Automation
-
-- **Dates & Times**:
-  - `{{date:YYYY-MM-dd}}` -> ISO date (e.g., `2026-10-20`)
-  - `{{date:MMMM d, YYYY}}` -> Long date (e.g., `October 20, 2026`)
-  - `{{time:h:mm a}}` -> Time with AM/PM (e.g., `9:15 PM`)
-  - `{{datetime}}` -> Full localized date and timestamp
-- **Date Math & Offsets**:
-  - `{{date+1d}}` or `{{date:offset=+1d,format=YYYY-MM-dd}}` -> Tomorrow
-  - `{{date-1d}}` -> Yesterday
-  - `{{date+7d}}` -> Next week
-  - `{{date+1m}}` -> Next month
-  - `{{date+1y}}` -> Next year
-- **Clipboard Macro**:
-  - `{{clipboard}}` -> Inserts current clipboard contents inline.
-- **Cursor Repositioning**:
-  - `{{cursor}}` -> Places the text cursor exactly at this location after expansion.
-- **Nested Snippets**:
-  - `{{snippet:;sig}}` -> Dynamically embeds another snippet (with recursion safeguards).
-- **Simulated Key Presses**:
-  - `{{key:tab}}`, `{{key:return}}`, `{{key:esc}}` -> Automates form navigation.
-- **Shell & AppleScript Execution**:
-  - `{{shell:command}}` -> Runs shell command and inserts standard output.
-  - `{{applescript:code}}` -> Executes AppleScript and inserts the return value.
-
----
-
-### Rich Text Snippets
-
-Snippets of type **Rich Text** are written in Markdown (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, `[link](https://…)`) or HTML (as produced by imports from other expanders). They are pasted as formatted text, with plain text as a fallback for apps that don't accept formatting.
-
----
-
-### 4. Quick Search HUD Palette
-
-- Global shortcut (defaults to **⌥ Space**; record any combination with ⌘, ⌥ or ⌃ in Settings → Hotkeys).
-- Spotlight / Raycast-style floating window on the screen with the mouse pointer, also over full-screen apps. It closes when you click elsewhere.
-- Ranked search across abbreviations, titles, tags and content (exact abbreviation first, then prefixes, then matches anywhere).
-- **↑ / ↓** move the selection, **⎋** closes the palette.
-- Live snippet preview pane with syntax formatting.
-- Press **↵** or double-click to insert directly into your previously active application.
-- Press **⌘C** to copy the evaluated snippet to your clipboard.
-
----
-
-### 5. Menu Bar Status Item
-
-- Dedicated macOS menu bar status icon.
-- Quick status indicator (*Expansion Active* / *Expansion Paused*).
-- 1-click toggle to pause or resume expansion system-wide.
-- Menu for copying recently used snippets.
-- Live productivity counter (*X expansions • Y keystrokes saved*).
-- Direct access to Preferences, Import/Export, and Accessibility status.
-
----
-
-### 6. Snippet Library & Organization
-
-- **Smart Collections**:
-  - *All Snippets*
-  - *Favorites* (Starred)
-  - *Recently Used*
-  - *Fill-In Templates* (Snippets containing dynamic form fields)
-- **Custom Groups**:
-  - Color-coded folders with custom SF Symbols.
-  - Group trigger prefix (e.g., automatically prepend `;` to all group snippets).
-  - Group-specific application exclusion lists.
-- **Tags & Search**:
-  - Tag multiple snippets for easy multi-dimensional categorization.
-  - Instant search filtering by text, abbreviation, or tag.
-- **Trash & Recovery**:
-  - Deleted snippets go to the trash, where they are read-only until restored or deleted permanently.
-
----
-
-### 7. Import & Export
-
-- **JSON Archive (`.json`)**:
-  - Complete export of all groups and snippets, including tags, delimiter and case settings. App preferences are not included.
-  - Imported snippets that run shell commands or AppleScript are listed for confirmation before they are added.
-- **Automatic Backups**:
-  - One JSON backup per day in `~/Library/Application Support/Expandi/Backups` (the last 14 are kept). Another copy, trash included, is saved right before a restore, reset, delete-all, welcome setup or overwriting import (the last 10 are kept). Restore either kind in Settings → Advanced. A library file that can't be read is moved aside rather than overwritten.
-- **Universal CSV (`.csv`)**:
-  - RFC-4180 compliant CSV export and import with full quote and multi-line support. Reads UTF-8, UTF-16 and Windows Latin 1.
-  - Abbreviations are exported and imported exactly as you type them, group prefix included.
-- **Duplicate Conflict Resolution**:
-  - *Keep Both (Create Copy)*: the copy gets a number, e.g. `;sig` -> `;2sig`
-  - *Overwrite Existing*
-  - *Skip Duplicates*
-
----
-
-### 8. Analytics & Productivity Dashboard
-
-- Total expansions counter.
-- Keystrokes saved counter (`expanded_length - abbreviation_length`).
-- Estimated time saved calculation in hours and minutes.
-- Expansions per day for the last 30 days.
-- Most-used snippets ranking and group activity breakdown.
-
----
-
-## Getting Started
-
-### Prerequisites
-- macOS 14.0 or later (Apple Silicon or Intel).
-- Swift 6.0+ toolchain (Xcode Command Line Tools).
-
-### Building Expandi
-Run the build script in the root directory:
 ```bash
-./build.sh
-```
-This produces a release-optimized, signed macOS application bundle at:
-`build/Expandi.app`
-
-### Deploying Expandi
-Run the deploy script to build and install into `/Applications`:
-```bash
+git clone https://github.com/rea-and/expandi.git
+cd expandi
 ./deploy.sh
+open /Applications/Expandi.app
 ```
 
-### Running Tests
-The XCTest suite covers the macro engine, fill-ins, date math, case adaptation, import/export and the snippet store. Every test uses a temporary directory, so your snippet library is never touched:
-```bash
-swift test
+`deploy.sh` builds Expandi and installs it in `/Applications`, or in `~/Applications` if that folder isn't writable. It replaces any version already there.
+
+On first launch, turn on Expandi in **System Settings → Privacy & Security → Accessibility**. macOS requires this for any app that reads and types text in other apps. No restart is needed.
+
+## Macros
+
+Add macros from the editor's toolbar, or type them.
+
+### Dates and content
+
+| Macro | Result |
+| :--- | :--- |
+| `{{date}}` · `{{date:MMMM d, yyyy}}` | Today, in the default or your own format |
+| `{{time}}` · `{{time:HH:mm}}` | The current time |
+| `{{datetime}}` · `{{timestamp}}` | Date and time · Unix timestamp |
+| `{{date+7d}}` · `{{date-1m}}` | Date math in days `d`, weeks `w`, months `m`, years `y` or business days `bd` |
+| `{{date:offset=+1d,format=EEEE}}` | Date math with a custom format |
+| `{{clipboard}}` | The text on your clipboard |
+| `{{cursor}}` | Where the cursor ends up |
+| `{{key:tab}}` · `{{key:return}}` | Presses a key |
+| `{{snippet:;sig}}` | Another snippet |
+| `{{shell:command}}` | Output of a shell command, stopped after 5 seconds |
+| `{{applescript:code}}` | Result of an AppleScript |
+
+### Fill-in fields
+
+| Macro | Field |
+| :--- | :--- |
+| `{{fill:Name}}` · `{{fill:Name:default=Sam}}` | Single line of text |
+| `{{multiline:Notes}}` | Several lines of text |
+| `{{choice:Team:Sales,Support:default=Support}}` | Menu |
+| `{{datepicker:Due:format=yyyy-MM-dd}}` | Calendar |
+| `{{opt:Add title:Senior Engineer}}` | Checkbox that includes or leaves out the text |
+
+Script snippets can use fields too. The values reach the script as data, never as code.
+
+## Privacy
+
+- **No account, analytics or telemetry.** Your library is stored as JSON files in `~/Library/Application Support/Expandi`.
+- **Keystrokes stay in memory.** Expandi keeps only the last few characters you typed, to recognise abbreviations, and never writes them to disk.
+- **Off where it matters.** Expansion is turned off in common password managers by default, and you can exclude any other app.
+- **Scripts need your approval.** Imported snippets that run shell commands or AppleScript are listed for confirmation first.
+
+## Development
+
+Expandi is a Swift package built with SwiftUI and AppKit, with no third-party dependencies.
+
+| Command | What it does |
+| :--- | :--- |
+| `swift test` | Runs the test suite. It uses temporary folders, never your own library. |
+| `./build.sh` | Builds a signed release app at `build/Expandi.app` |
+| `./deploy.sh` | Builds and installs the app |
+| `./clean.sh` | Removes build output |
+
+```text
+Sources/Expandi
+├── App        App lifecycle, menu bar and panels
+├── Engine     Key monitoring, matching, macros and text insertion
+├── Models     Snippets, groups, settings and statistics
+├── Storage    Library, backups, import and export
+└── UI         Windows, views and components
 ```
-
-### Cleaning Build Artifacts
-```bash
-./clean.sh
-```
-
----
-
-## Permissions Setup
-
-Expandi requires macOS **Accessibility** permission to monitor abbreviations and inject expanded text:
-
-1. Launch Expandi (`open /Applications/Expandi.app`).
-2. When prompted, open **System Settings** -> **Privacy & Security** -> **Accessibility**.
-3. Toggle on **Expandi**.
-4. Expandi immediately activates without requiring an application restart.
