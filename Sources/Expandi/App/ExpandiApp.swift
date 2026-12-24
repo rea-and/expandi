@@ -46,7 +46,7 @@ public struct ExpandiApp: App {
                         options: [
                             NSApplication.AboutPanelOptionKey.applicationName: "Expandi",
                             NSApplication.AboutPanelOptionKey.version: "1.0.0",
-                            NSApplication.AboutPanelOptionKey(rawValue: "Copyright"): "Copyright © 2026 Expandi Labs. All rights reserved."
+                            NSApplication.AboutPanelOptionKey(rawValue: "Copyright"): "Copyright © 2026 Andrea Carlevato. MIT License."
                         ]
                     )
                 }

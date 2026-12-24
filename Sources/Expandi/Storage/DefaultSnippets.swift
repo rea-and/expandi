@@ -67,7 +67,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "Email Address",
             abbreviation: ";email",
-            content: "andrea@example.com",
+            content: "you@example.com",
             notes: "Primary email address",
             groupId: personalGroup.id,
             tags: ["contact", "personal"],
@@ -84,7 +84,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "Mailing Address",
             abbreviation: ";addr",
-            content: "123 Innovation Way, Suite 400\nSan Francisco, CA 94107",
+            content: "123 Example Street\nYour City, 12345",
             notes: "Office shipping address",
             groupId: personalGroup.id,
             tags: ["contact"]
@@ -92,7 +92,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "Email Signature with Optional Title",
             abbreviation: ";sig",
-            content: "Best regards,\nAndrea\n{{opt:Include Title:Senior Software Engineer\n}}Expandi Labs",
+            content: "Best regards,\nYour Name\n{{opt:Include Title:Senior Software Engineer\n}}Your Company",
             notes: "Standard email signature with configurable title toggle",
             groupId: personalGroup.id,
             tags: ["email", "signature"],
@@ -112,7 +112,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "Personalized Outreach Email",
             abbreviation: ";intro",
-            content: "Hi {{fill:First Name:default=there}},\n\nI hope you're having a productive week! I wanted to follow up regarding {{fill:Subject:default=our project}}.\n\n{{multiline:Notes / Context}}\n\n{{cursor}}\n\nBest regards,\nAndrea",
+            content: "Hi {{fill:First Name:default=there}},\n\nI hope you're having a productive week! I wanted to follow up regarding {{fill:Subject:default=our project}}.\n\n{{multiline:Notes / Context}}\n\n{{cursor}}\n\nBest regards,\nYour Name",
             notes: "Interactive email template with dynamic fill-in fields",
             groupId: emailGroup.id,
             tags: ["email", "template"],
@@ -121,7 +121,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "Meeting Request with Duration Choice",
             abbreviation: ";meeting",
-            content: "Hi {{fill:Recipient Name}},\n\nWould you have time for a quick {{choice:Duration:15-minute,30-minute,45-minute:default=30-minute}} call?\n\n- Tomorrow at 2:00 PM\n- {{date:offset=+2d,format=EEEE}} at 10:00 AM\n\nLooking forward to speaking!\n\nBest,\nAndrea",
+            content: "Hi {{fill:Recipient Name}},\n\nWould you have time for a quick {{choice:Duration:15-minute,30-minute,45-minute:default=30-minute}} call?\n\n- Tomorrow at 2:00 PM\n- {{date:offset=+2d,format=EEEE}} at 10:00 AM\n\nLooking forward to speaking!\n\nBest,\nYour Name",
             notes: "Meeting invitation with dynamic duration picker and date math",
             groupId: emailGroup.id,
             tags: ["meeting", "scheduling"]
@@ -137,7 +137,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "Follow-up Check-in",
             abbreviation: ";followup",
-            content: "Hi {{fill:First Name}},\n\nJust checking in to see if you had a chance to review {{fill:Topic:default=my previous note}}.\n\nLet me know if there's anything else needed from my end!\n\nThanks,\nAndrea",
+            content: "Hi {{fill:First Name}},\n\nJust checking in to see if you had a chance to review {{fill:Topic:default=my previous note}}.\n\nLet me know if there's anything else needed from my end!\n\nThanks,\nYour Name",
             notes: "Gentle follow-up message",
             groupId: emailGroup.id,
             tags: ["email"]
@@ -155,7 +155,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "Documentation Link Picker",
             abbreviation: ";docs",
-            content: "You can find our guide on {{choice:Topic:Getting Started,Account Setup,Snippets & Shortcuts,Keyboard Navigation,Security & Privacy:default=Snippets & Shortcuts}} in our knowledge base: https://docs.expandi.app",
+            content: "You can find our guide on {{choice:Topic:Getting Started,Account Setup,Snippets & Shortcuts,Keyboard Navigation,Security & Privacy:default=Snippets & Shortcuts}} in our knowledge base: https://example.com/help",
             notes: "Interactive guide link chooser",
             groupId: supportGroup.id,
             tags: ["support", "docs"]
@@ -181,7 +181,7 @@ public struct DefaultSnippets {
         snippets.append(Snippet(
             title: "TODO Code Comment",
             abbreviation: ";todo",
-            content: "// TODO({{fill:Assignee:default=Andrea}}): {{cursor}}",
+            content: "// TODO({{fill:Assignee:default=me}}): {{cursor}}",
             notes: "Standardized code TODO with assignee",
             groupId: codeGroup.id,
             tags: ["code", "comments"]
