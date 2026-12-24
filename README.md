@@ -10,6 +10,7 @@ A fast, native text expander and snippet manager for macOS.
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B-111111?logo=apple&logoColor=white)
 ![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)
 ![Dependencies: none](https://img.shields.io/badge/dependencies-none-2ea44f)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [Features](#features) · [Install](#install) · [Macros](#macros) · [Privacy](#privacy) · [Development](#development)
 
@@ -157,3 +158,7 @@ Sources/Expandi
 ├── Storage    Library, backups, import and export
 └── UI         Windows, views and components
 ```
+
+## License
+
+Expandi is open source under the [MIT License](LICENSE).
