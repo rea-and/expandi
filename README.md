@@ -87,7 +87,16 @@ Type a short abbreviation in any app and Expandi replaces it with the full text:
 
 ## Install
 
-You need macOS 14 or later and a Swift 6 toolchain (Xcode or its Command Line Tools).
+Expandi needs macOS 14 or later, on Apple silicon or Intel.
+
+1. **[Download the latest release](https://github.com/rea-and/expandi/releases/latest)**, open the DMG and drag Expandi to **Applications**.
+2. Open Expandi. macOS blocks it the first time, because the app isn't notarized by Apple.
+3. In **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+4. Turn on Expandi in **System Settings → Privacy & Security → Accessibility**. macOS requires this for any app that reads and types text in other apps. No restart is needed.
+
+### Build from source
+
+You need a Swift 6 toolchain (Xcode or its Command Line Tools).
 
 ```bash
 git clone https://github.com/rea-and/expandi.git
@@ -98,7 +107,7 @@ open /Applications/Expandi.app
 
 `deploy.sh` builds Expandi and installs it in `/Applications`, or in `~/Applications` if that folder isn't writable. It replaces any version already there.
 
-On first launch, turn on Expandi in **System Settings → Privacy & Security → Accessibility**. macOS requires this for any app that reads and types text in other apps. No restart is needed.
+On first launch, turn on Accessibility as in step 4 above.
 
 ## Macros
 
@@ -148,6 +157,7 @@ Expandi is a Swift package built with SwiftUI and AppKit, with no third-party de
 | `swift test` | Runs the test suite. It uses temporary folders, never your own library. |
 | `./build.sh` | Builds a signed release app at `build/Expandi.app` |
 | `./deploy.sh` | Builds and installs the app |
+| `./release.sh` | Builds a universal DMG in `build/`. Add `--publish` to test, tag and release it on GitHub. |
 | `./clean.sh` | Removes build output |
 
 ```text

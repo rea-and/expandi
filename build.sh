@@ -3,6 +3,7 @@ set -e
 
 # Expandi Build Script
 # Builds release binary, packages macOS App Bundle, and signs bundle
+# Usage: ./build.sh [--universal]   (--universal builds for Apple silicon and Intel)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -20,9 +21,13 @@ echo "=========================================="
 
 # 1. Compile Swift Package in Release configuration
 echo "[1/4] Compiling Swift Release binary..."
-swift build -c release
+BUILD_FLAGS=(-c release)
+if [ "${1:-}" = "--universal" ]; then
+    BUILD_FLAGS+=(--arch arm64 --arch x86_64)
+fi
+swift build "${BUILD_FLAGS[@]}"
 
-RELEASE_BIN="$SCRIPT_DIR/.build/release/$APP_NAME"
+RELEASE_BIN="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)/$APP_NAME"
 if [ ! -f "$RELEASE_BIN" ]; then
     echo "Error: Release binary not found at $RELEASE_BIN"
     exit 1
@@ -37,6 +42,9 @@ mkdir -p "$RESOURCES_DIR"
 # Copy executable
 cp "$RELEASE_BIN" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
+
+# Remove debug symbols, which contain local file paths
+strip -S -x "$MACOS_DIR/$APP_NAME"
 
 # Copy Info.plist
 cp "$SCRIPT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
